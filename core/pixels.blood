@@ -1,0 +1,48 @@
+/// Raw compositor frames to upright RGBA.
+namespace blooddive
+
+/// The `wl_shm` formats wlroots offers for screen copies here: 32-bit little-endian words with
+/// blue lowest (`XRGB8888`, `ARGB8888`) or red lowest (`XBGR8888`, `ABGR8888`).
+@derive(Copy, Eq, Show)
+pub enum PixelOrder { Bgrx, Rgbx }
+
+pub fn PixelOrder.from_shm(format: u32) -> Option<PixelOrder> {
+    match format {
+        0 | 1 => .Some(.Bgrx),
+        0x34324258 | 0x34324241 => .Some(.Rgbx),
+        _ => .None,
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct FrameLayout { pub size: Raster, pub stride: u32, pub order: PixelOrder, pub y_invert: bool }
+
+/// Bytes the frame needs, or a refusal when the numbers do not describe a frame.
+pub fn FrameLayout.byte_len(l: FrameLayout) -> u64 fails { Refusal } {
+    if !l.size.is_valid() || l.stride.to_u64() < l.size.w.to_u64() * 4 || l.stride.to_u64() > MAX_SIDE.to_u64() * 8 {
+        fail Refusal.new(.CaptureFailed, "the compositor described an impossible frame")
+    }
+    l.stride.to_u64() * l.size.h.to_u64()
+}
+
+/// Copies the frame upright, opaque and tightly packed.
+pub fn upright_rgba(frame: [u8], l: FrameLayout, turn: Turn) -> Vec<u8> fails { Refusal } {
+    if frame.len() < l.byte_len()? { fail Refusal.new(.CaptureFailed, "the frame is shorter than its size") }
+    let up = turn.upright(l.size)
+    let stride = l.stride.to_u64()
+    let (red, blue) = match l.order { .Bgrx => (2u64, 0u64), .Rgbx => (0u64, 2u64) }
+    let out: Vec<u8> = Vec.filled(up.w.to_u64() * up.h.to_u64() * 4, 255)
+    let to: u64 = 0
+    for y in 0..up.h {
+        for x in 0..up.w {
+            let (bx, by) = turn.buffer_pixel(x, y, l.size)
+            let row = if l.y_invert { l.size.h - 1 - by } else { by }
+            let at = row.to_u64() * stride + bx.to_u64() * 4
+            out[to] = frame[at + red]
+            out[to + 1] = frame[at + 1]
+            out[to + 2] = frame[at + blue]
+            to += 4
+        }
+    }
+    out
+}

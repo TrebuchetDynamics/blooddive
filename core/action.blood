@@ -1,0 +1,158 @@
+/// What an agent may ask for, checked before anything reaches the desktop.
+namespace blooddive
+
+pub const MAX_STEPS: u64 = 12
+pub const MAX_WAIT_MS: u64 = 1_000
+pub const MAX_TOTAL_WAIT_MS: u64 = 2_000
+pub const MAX_TEXT: u64 = 256
+pub const MAX_CLICKS: u64 = 3
+pub const MAX_CHORD: u64 = 8
+pub const MAX_SCROLL: i64 = 20
+
+@derive(Copy, Eq, Show)
+pub enum Button { Left, Middle, Right }
+
+/// Linux evdev codes, as `wl_pointer.button` carries them.
+pub fn Button.evdev(b: Button) -> u32 { match b { .Left => 0x110, .Right => 0x111, .Middle => 0x112 } }
+
+@derive(Eq, Show)
+pub enum Step {
+    Move { at: ImagePoint },
+    Click { at: ImagePoint, button: Button, count: u32 },
+    Drag { from: ImagePoint, to: ImagePoint },
+    /// Wheel notches; positive is down and right.
+    Scroll { at: ImagePoint, dx: i32, dy: i32 },
+    Key { chord: Chord },
+    Type { text: str },
+    Wait { ms: u64 },
+}
+
+@derive(Eq, Show)
+pub struct ActRequest { pub request_id: str, pub observation_id: u64, pub steps: Vec<Step>, pub return_observation: bool }
+
+@derive(Copy, std.Json, Show, Eq)
+@std.Json(deny_unknown_fields)
+pub struct PointWire { pub x: u32, pub y: u32 }
+
+@derive(std.Json, Show)
+@std.Json(deny_unknown_fields)
+pub struct StepWire {
+    pub kind: str,
+    pub x: Option<u32> = .None, pub y: Option<u32> = .None, pub to: Option<PointWire> = .None,
+    pub button: Option<str> = .None, pub count: Option<u32> = .None,
+    pub dx: Option<i64> = .None, pub dy: Option<i64> = .None,
+    pub keys: Option<str> = .None, pub text: Option<str> = .None, pub ms: Option<u64> = .None,
+}
+
+@derive(std.Json, Show)
+@std.Json(deny_unknown_fields)
+pub struct ActWire {
+    pub request_id: str, pub observation_id: u64, pub steps: Vec<StepWire>, pub return_observation: bool = true,
+}
+
+priv fn bad(message: str) -> Refusal { Refusal.new(.InvalidArgument, message) }
+
+/// A field a step kind does not use is refused rather than ignored: it usually means the agent
+/// believes something will happen that will not.
+priv fn only(s: StepWire, point: bool, to: bool, click: bool, scroll: bool, keys: bool, text: bool, ms: bool) fails { Refusal } {
+    let extra = (!point && (s.x.is_some() || s.y.is_some())) || (!to && s.to.is_some())
+        || (!click && (s.button.is_some() || s.count.is_some())) || (!scroll && (s.dx.is_some() || s.dy.is_some()))
+        || (!keys && s.keys.is_some()) || (!text && s.text.is_some()) || (!ms && s.ms.is_some())
+    if extra { fail bad("step '${s.kind}' has a field it does not use") }
+}
+
+priv fn point_of(s: StepWire) -> ImagePoint fails { Refusal } {
+    let .Some(x) = s.x else { fail bad("step '${s.kind}' needs x and y") }
+    let .Some(y) = s.y else { fail bad("step '${s.kind}' needs x and y") }
+    ImagePoint { x, y }
+}
+
+priv fn step_of(s: StepWire) -> Step fails { Refusal } {
+    match s.kind {
+        "move" => { only(s, true, false, false, false, false, false, false)?; .Move { at: point_of(s)? } }
+        "click" => {
+            only(s, true, false, true, false, false, false, false)?
+            let button: Button = match s.button.clone() ?? "left" {
+                "left" => .Left, "right" => .Right, "middle" => .Middle,
+                _ => fail bad("button must be left, right or middle"),
+            }
+            let count = s.count ?? 1
+            if count == 0 || count.to_u64() > MAX_CLICKS { fail bad("count must be 1 to $MAX_CLICKS") }
+            .Click { at: point_of(s)?, button, count }
+        }
+        "drag" => {
+            only(s, true, true, false, false, false, false, false)?
+            let .Some(to) = s.to else { fail bad("step 'drag' needs to") }
+            .Drag { from: point_of(s)?, to: ImagePoint { x: to.x, y: to.y } }
+        }
+        "scroll" => {
+            only(s, true, false, false, true, false, false, false)?
+            let dx = s.dx ?? 0
+            let dy = s.dy ?? 0
+            if dx < 0 - MAX_SCROLL || dx > MAX_SCROLL || dy < 0 - MAX_SCROLL || dy > MAX_SCROLL { fail bad("scroll is limited to $MAX_SCROLL notches") }
+            if dx == 0 && dy == 0 { fail bad("scroll needs dx or dy") }
+            .Scroll { at: point_of(s)?, dx: dx.to_i32(), dy: dy.to_i32() }
+        }
+        "key" => {
+            only(s, false, false, false, false, true, false, false)?
+            let .Some(keys) = s.keys else { fail bad("step 'key' needs keys, such as ctrl+s") }
+            .Key { chord: Chord.parse(keys)? }
+        }
+        "type" => {
+            only(s, false, false, false, false, false, true, false)?
+            let .Some(text) = s.text else { fail bad("step 'type' needs text") }
+            check_text(text)?
+            .Type { text: text.clone() }
+        }
+        "wait" => {
+            only(s, false, false, false, false, false, false, true)?
+            let ms = s.ms ?? 0
+            if ms == 0 || ms > MAX_WAIT_MS { fail bad("ms must be 1 to $MAX_WAIT_MS") }
+            .Wait { ms }
+        }
+        _ => fail bad("unknown step kind; use move, click, drag, scroll, key, type or wait"),
+    }
+}
+
+priv fn check_text(text: str) fails { Refusal } {
+    if text.is_empty() { fail bad("text is empty") }
+    for c in text.chars() {
+        let u: u32 = c
+        // Enter, Tab and the rest are key presses. Hidden in text, they could submit a form.
+        if u < 0x20 || (u >= 0x7f && u < 0xa0) { fail bad("text has a control character; send Enter or Tab as a 'key' step") }
+    }
+}
+
+pub fn ActRequest.from_wire(w: ActWire) -> ActRequest fails { Refusal } {
+    if w.request_id.is_empty() || w.request_id.len() > 64 { fail bad("request_id must be 1 to 64 bytes") }
+    if w.steps.len() == 0 || w.steps.len() > MAX_STEPS { fail bad("steps must hold 1 to $MAX_STEPS entries") }
+    let steps: Vec<Step> = []
+    let waits: u64 = 0
+    let chars: u64 = 0
+    for s in w.steps {
+        let step = step_of(s)?
+        match step {
+            .Wait { ms } => { waits += ms }
+            .Type { text } => for _ in text.chars() { chars += 1 },
+            _ => (),
+        }
+        steps.push(move step)
+    }
+    if waits > MAX_TOTAL_WAIT_MS { fail bad("waits add up to more than $MAX_TOTAL_WAIT_MS ms") }
+    if chars > MAX_TEXT { fail bad("text adds up to more than $MAX_TEXT characters") }
+    ActRequest { request_id: w.request_id.clone(), observation_id: w.observation_id, steps, return_observation: w.return_observation }
+}
+
+/// Every point a step touches.
+pub fn Step.points(s: Step) -> Vec<ImagePoint> {
+    match s {
+        .Move { at } | .Click { at, .. } | .Scroll { at, .. } => [at],
+        .Drag { from, to } => [from, to],
+        .Key { .. } | .Type { .. } | .Wait { .. } => [],
+    }
+}
+
+/// Whether two requests ask for the same thing. `return_observation` only shapes the reply.
+pub fn ActRequest.same_work(a: ActRequest, b: ActRequest) -> bool {
+    a.observation_id == b.observation_id && a.steps == b.steps
+}

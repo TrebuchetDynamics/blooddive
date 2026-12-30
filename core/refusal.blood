@@ -1,0 +1,36 @@
+/// Why BloodDive declined or could not finish something. Agents branch on the code.
+namespace blooddive
+
+@derive(Copy, Eq, Show)
+pub enum Code {
+    InvalidArgument, PermissionDenied, UnsupportedCapability, NoDesktop, StaleContext,
+    ObservationExpired, ObservationUnknown, OutputMissing, SessionStopped, DeadlineExceeded,
+    IdempotencyConflict, ResourceLimit, CaptureFailed, DispatchFailed, DesktopLost, Busy, Cancelled,
+}
+
+pub fn Code.label(c: Code) -> str {
+    match c {
+        .InvalidArgument => "invalid_argument",
+        .PermissionDenied => "permission_denied",
+        .UnsupportedCapability => "unsupported_capability",
+        .NoDesktop => "no_desktop",
+        .StaleContext => "stale_context",
+        .ObservationExpired => "observation_expired",
+        .ObservationUnknown => "observation_unknown",
+        .OutputMissing => "output_missing",
+        .SessionStopped => "session_stopped",
+        .DeadlineExceeded => "deadline_exceeded",
+        .IdempotencyConflict => "idempotency_conflict",
+        .ResourceLimit => "resource_limit",
+        .CaptureFailed => "capture_failed",
+        .DispatchFailed => "dispatch_failed",
+        .DesktopLost => "desktop_lost",
+        .Busy => "busy",
+        .Cancelled => "cancelled",
+    }
+}
+
+@derive(Eq, Show)
+pub struct Refusal { pub code: Code, pub message: str }
+
+pub fn Refusal.new(code: Code, message: str) -> Refusal { Refusal { code, message: message.clone() } }
