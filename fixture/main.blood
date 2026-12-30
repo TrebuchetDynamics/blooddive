@@ -1,0 +1,157 @@
+/// A window for tests. It records every input event it receives, so a test can compare what
+/// BloodDive says it sent with what an application got. It shares no code path with the sender.
+///
+/// Usage: `fixture LOG [MARKER]`. LOG gets one JSON object per event. MARKER, an RRGGBB
+/// colour, fills a patch of the window; a test picks it at random to prove a picture is fresh.
+/// A click on the button adds one to the counter.
+namespace blooddive_fixture
+
+/// Where things are, in window pixels.
+priv const BUTTON: (i32, i32, i32, i32) = (100, 100, 200, 120)
+priv const MARKER: (i32, i32, i32, i32) = (400, 100, 100, 100)
+
+@derive(std.Json)
+priv struct Line { event: str, x: i32 = 0, y: i32 = 0, code: u32 = 0, down: bool = false, count: u32 = 0 }
+
+priv struct Look { count: u32, held: bool, marker: u32 }
+
+priv struct View { compositor: u32, shm: u32, surface: u32, w: u32, h: u32, dir: str }
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let args = std.os.args()
+    if args.len() == 0 { std.sys.Stdio.eprintln("usage: fixture LOG [MARKER]"); return 2 }
+    let marker = if args.len() > 1 { std.num.parse_u64_radix(args[1], 16) catch { _ => 0u64 } } else { 0 }
+    match provide { std.os.Libc, blooddive_desk.FdSys } { try run(args[0], marker.to_u32()) } {
+        .Ok(_) => 0,
+        .Err(e) => { std.sys.Stdio.eprintln("fixture: ${e.message}"); 1 }
+    }
+}
+
+priv fn log(path: str, line: Line) needs { std.sys.Fs } fails { blooddive.Refusal } {
+    try {
+        let f = std.sys.Fs.open(path, .Append)?
+        defer std.sys.Fs.close_quiet(move f)
+        std.sys.Fs.write_all(f, "${std.json.encode(line)}\n")?
+    } catch { _ => fail blooddive.Refusal.new(.ResourceLimit, "cannot write the log") }
+}
+
+priv fn inside(r: (i32, i32, i32, i32), x: i32, y: i32) -> bool { x >= r.0 && y >= r.1 && x < r.0 + r.2 && y < r.1 + r.3 }
+
+priv fn run(path: str, marker: u32) needs { std.sys.Host, std.os.Libc, blooddive_desk.FdSys } fails { blooddive.Refusal } {
+    let soon = std.sys.Clock.now() + 5_000 * blooddive_desk.MS
+    let dir = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    let w = blooddive_desk.Wayland.connect("$dir/${std.sys.Env.var("WAYLAND_DISPLAY") ?? ""}", soon)?
+    let done = try serve(mut w, path, dir, marker, soon)
+    blooddive_desk.Wayland.close(move w)
+    done?
+}
+
+priv fn serve(mut w: blooddive_desk.Wayland, path: str, dir: str, marker: u32, soon: u64)
+    needs { std.sys.Host, std.os.Libc, blooddive_desk.FdSys } fails { blooddive.Refusal } {
+    let compositor = w.need("wl_compositor", 4)?
+    let shm = w.need("wl_shm", 1)?
+    let shell = w.need("xdg_wm_base", 1)?
+    let seat = w.need("wl_seat", 5)?
+    let surface = w.new_id()
+    w.tx.begin(compositor, 0); w.tx.uint(surface); w.tx.end()
+    let role = w.new_id()
+    w.tx.begin(shell, 2); w.tx.uint(role); w.tx.uint(surface); w.tx.end()
+    let top = w.new_id()
+    w.tx.begin(role, 1); w.tx.uint(top); w.tx.end()
+    w.tx.begin(top, 2); w.tx.string("BloodDive fixture"); w.tx.end()
+    w.tx.begin(top, 3); w.tx.string("blooddive-fixture"); w.tx.end()
+    w.simple(surface, 6)
+
+    let view = View { compositor, shm, surface, w: 640, h: 480, dir: dir.clone() }
+    let look = Look { count: 0, held: false, marker }
+    let (pointer, keyboard) = (0u32, 0u32)
+    let (x, y) = (0i32, 0i32)
+    let far = soon + 86_400_000 * blooddive_desk.MS
+    loop {
+        let .Some(m) = w.event(far)? else { return }
+        if m.object == shell && m.opcode == 0 {
+            w.tx.begin(shell, 3); w.tx.uint(m.word(0)); w.tx.end()
+        } else if m.object == top {
+            if m.opcode == 1 { return }
+            if m.opcode == 0 && m.word(0) > 0 && m.word(1) > 0 { view.w = m.word(0); view.h = m.word(1) }
+        } else if m.object == role {
+            w.tx.begin(role, 4); w.tx.uint(m.word(0)); w.tx.end()
+            view.paint(mut w, look, soon + 86_400_000 * blooddive_desk.MS)?
+            log(path, Line { event: "shown", x: view.w.to_i32(), y: view.h.to_i32() })?
+        } else if m.object == seat && m.opcode == 0 {
+            // Devices come and go with each BloodDive session, and an old object stays silent.
+            if m.word(0) & 1 == 0 && pointer != 0 { w.simple(pointer, 1); pointer = 0; look.held = false; log(path, Line { event: "gone" })? }
+            if m.word(0) & 2 == 0 && keyboard != 0 { w.simple(keyboard, 0); keyboard = 0; log(path, Line { event: "gone" })? }
+            if m.word(0) & 1 != 0 && pointer == 0 { pointer = w.new_id(); w.tx.begin(seat, 0); w.tx.uint(pointer); w.tx.end() }
+            if m.word(0) & 2 != 0 && keyboard == 0 { keyboard = w.new_id(); w.tx.begin(seat, 1); w.tx.uint(keyboard); w.tx.end() }
+        } else if m.object == pointer && pointer != 0 {
+            match m.opcode {
+                0 => { x = m.word(2).to_i32() / 256; y = m.word(3).to_i32() / 256; log(path, Line { event: "enter", x, y })? }
+                1 => log(path, Line { event: "leave" })?,
+                2 => { x = m.word(1).to_i32() / 256; y = m.word(2).to_i32() / 256; log(path, Line { event: "motion", x, y })? }
+                3 => {
+                    let down = m.word(3) == 1
+                    let over = inside(BUTTON, x, y)
+                    if !down && look.held && over { look.count += 1 }
+                    look.held = down && over
+                    log(path, Line { event: "button", x, y, code: m.word(2), down, count: look.count })?
+                    view.paint(mut w, look, far)?
+                }
+                8 => log(path, Line { event: "scroll", x: if m.word(0) == 1 { m.word(1).to_i32() } else { 0 }, y: if m.word(0) == 0 { m.word(1).to_i32() } else { 0 } })?,
+                _ => (),
+            }
+        } else if m.object == keyboard && keyboard != 0 {
+            match m.opcode {
+                3 => log(path, Line { event: "key", code: m.word(2), down: m.word(3) == 1 })?,
+                4 => log(path, Line { event: "mods", code: m.word(1) })?,
+                _ => (),
+            }
+        }
+    }
+}
+
+/// Three-by-five digits, one bit per cell, top row first.
+priv const DIGITS: [u32; 10] = [0x7b6f, 0x2c97, 0x73e7, 0x73cf, 0x5bc9, 0x79cf, 0x79ef, 0x7249, 0x7bef, 0x7bcf]
+
+/// Whether the counter's digits cover the point, given from the top left of a 15-pixel cell grid.
+priv fn on_digit(count: u32, dx: i32, dy: i32) -> bool {
+    if dx < 0 || dy < 0 || dy >= 75 || dx >= 180 { return false }
+    let (place, col, row) = (dx / 60, dx % 60 / 15, dy / 15)
+    if col > 2 { return false }
+    let digit = if place == 0 { count / 100 % 10 } else if place == 1 { count / 10 % 10 } else { count % 10 }
+    (DIGITS[digit.to_u64()] >> (14 - (row * 3 + col)).to_u32()) & 1 == 1
+}
+
+/// Draws a new buffer each time. The compositor keeps an old one until it no longer needs it.
+priv fn View.paint(v: View, mut w: blooddive_desk.Wayland, look: Look, deadline: u64)
+    needs { blooddive_desk.FdSys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } fails { blooddive.Refusal } {
+    let stride = v.w * 4
+    let len = stride.to_u64() * v.h.to_u64()
+    let bytes = std.bytes.Bytes.with_capacity(len)
+    for yy in 0..v.h {
+        for xx in 0..v.w {
+            let (x, y) = (xx.to_i32(), yy.to_i32())
+            let c: u32 = if inside(BUTTON, x, y) { if look.held { 0x1f5fbf } else { 0x3f7fdf } }
+                else if inside(MARKER, x, y) { look.marker }
+                else if on_digit(look.count, x - 100, y - 260) { 0x101010 }
+                else { 0xe8e8e8 }
+            bytes.push_u32_le(c)
+        }
+    }
+    let file = blooddive_desk.shared_file(v.dir, len)?
+    defer std.sys.Fs.close_quiet(move file)
+    let at: u64 = 0
+    while at < len {
+        at += std.sys.Fs.write_at(file, at, bytes.view_of()[at..len]) catch { _ => fail blooddive.Refusal.new(.ResourceLimit, "cannot draw") }
+    }
+    let pool = w.new_id()
+    let ask = blooddive.Requests.new()
+    ask.begin(v.shm, 0); ask.uint(pool); ask.uint(len.to_u32()); ask.end()
+    w.send_fd(ask, file, deadline)?
+    let id = w.new_id()
+    w.tx.begin(pool, 0); w.tx.uint(id); w.tx.int(0); w.tx.uint(v.w); w.tx.uint(v.h); w.tx.uint(stride); w.tx.uint(1); w.tx.end()
+    w.simple(pool, 1)
+    w.tx.begin(v.surface, 1); w.tx.uint(id); w.tx.int(0); w.tx.int(0); w.tx.end()
+    w.tx.begin(v.surface, 9); w.tx.int(0); w.tx.int(0); w.tx.uint(v.w); w.tx.uint(v.h); w.tx.end()
+    w.simple(v.surface, 6)
+}

@@ -1,0 +1,420 @@
+#!/usr/bin/env python3
+"""End-to-end tests. Every desktop they touch is a sandbox they start and end themselves.
+
+Usage: tests/e2e.py [NAME ...]
+"""
+import concurrent.futures, json, os, signal, subprocess, sys, tempfile, time
+from kit import *
+
+TESTS = []
+
+
+def test(f):
+    TESTS.append(f)
+    return f
+
+
+@test
+def first_demo():
+    """The whole path once: see, click, verify, replay, refuse stale, stop, clean up."""
+    with Sandbox() as box:
+        app = box.fixture()
+        with box.client("--allow-input") as c:
+            seen = c.observe()
+            pic = seen.picture()
+            assert (pic.w, pic.h) == (1280, 720) and pic.at(*PATCH) == app.marker, pic.at(*PATCH)
+            assert [w["app_id"] for w in seen.data["windows"]] == ["blooddive-fixture"]
+
+            done = c.act(seen, click(), request="one")
+            assert not done.bad and done.data["receipt"]["outcome"] == "dispatched", done.data
+            assert app.count() == 1
+            assert done.data["change"]["pixels"] == "changed", done.data["change"]
+            assert done.data["observation"]["observation_id"] > seen.data["observation_id"]
+
+            again = c.act(seen, click(), request="one")
+            assert again.data["repeated"] and again.data["receipt"]["outcome"] == "dispatched"
+            time.sleep(0.2)
+            assert app.count() == 1, "a repeated request clicked twice"
+            other = c.act(seen, click(count=2), request="one")
+            assert other.bad and other.data["code"] == "idempotency_conflict"
+
+            fresh = c.observe()
+            box.run("foot")
+            stale = c.act(fresh, click())
+            assert stale.bad and stale.data["code"] == "stale_context", stale.data
+            time.sleep(0.2)
+            assert app.count() == 1
+            assert c.close() == 0
+        space = box.space
+    assert not box.dir.exists()
+    assert not [p for p in os.listdir("/proc") if p.isdigit() and ns(p) == space], "processes outlived the sandbox"
+
+
+def ns(pid):
+    try:
+        return os.readlink(f"/proc/{pid}/ns/pid")
+    except OSError:
+        return None
+
+
+@test
+def pointer_steps():
+    """Clicks, double clicks, drags and wheel notches arrive as asked."""
+    with Sandbox() as box:
+        app = box.fixture()
+        with box.client("--allow-input") as c:
+            seen = c.observe()
+            got = c.act(seen, click(count=2), click({"x": 600, "y": 400}, button="right"), return_observation=False)
+            assert not got.bad, got.data
+            until(lambda: len(app.events("button")) == 6, "three clicks")
+            assert app.count() == 2
+            assert [(e["x"], e["y"], e["code"]) for e in app.events("button")[4:]] == [(600, 400, 273)] * 2
+
+            got = c.act(c.observe(), {"kind": "drag", "x": 600, "y": 400, "to": {"x": 700, "y": 300}}, return_observation=False)
+            assert not got.bad, got.data
+            until(lambda: len(app.events("button")) == 8, "the drag")
+            down, up = app.events("button")[6:]
+            assert (down["x"], down["y"], down["down"]) == (600, 400, True) and (up["x"], up["y"], up["down"]) == (700, 300, False)
+
+            got = c.act(c.observe(), {"kind": "scroll", "x": 600, "y": 400, "dy": 3, "dx": -2}, return_observation=False)
+            assert not got.bad, got.data
+            until(lambda: len(app.events("scroll")) >= 5, "five notches")
+            assert sum(e["y"] for e in app.events("scroll")) == 3 and sum(e["x"] for e in app.events("scroll")) == -2
+            assert app.held() == set()
+
+
+@test
+def typed_text_reaches_a_real_program():
+    """Unicode text and an Enter chord run a command in foot, a terminal BloodDive did not write."""
+    with Sandbox() as box:
+        out = box.dir / "run" / "typed.txt"
+        box.run("foot", "sh", "-c", f"read -r line; printf %s \"$line\" > {out}; sleep 60")
+        time.sleep(0.3)
+        text = "Señor Ünal owes 5€ (~10%) to O'Brien & Zoë; ok?"
+        with box.client("--allow-input") as c:
+            got = c.act(c.observe(), {"kind": "type", "text": text}, {"kind": "key", "keys": "enter"})
+            assert not got.bad, got.data
+        until(lambda: out.exists() and out.read_text(), "the program to read a line")
+        assert out.read_text() == text, out.read_text()
+
+
+def slow(n=2):
+    """Steps that take about `n` seconds, then a click that must never happen."""
+    return [{"kind": "wait", "ms": 1000}] * n + [click()]
+
+
+@test
+def cancel_and_stop_mid_action():
+    """A cancel ends one action; session_stop ends the session. Neither lets the click through."""
+    with Sandbox() as box:
+        app = box.fixture()
+        with box.client("--allow-input") as c:
+            seen = c.observe()
+            waiting = c.begin("desktop_act", request_id="a", observation_id=seen.data["observation_id"], steps=slow())
+            until(lambda: c.call("session_status", request_id="a").data["receipt"], "the action to start")
+            t0 = time.monotonic()
+            c.cancel(waiting)
+            until(lambda: not c.call("session_status").data["acting"], "the cancel")
+            assert time.monotonic() - t0 < 0.5
+            receipt = c.call("session_status", request_id="a").data["receipt"]
+            assert receipt["outcome"] == "partial" and receipt["stopped_by"]["code"] == "cancelled", receipt
+
+            seen = c.observe()
+            waiting = c.begin("desktop_act", request_id="b", observation_id=seen.data["observation_id"], steps=slow())
+            until(lambda: c.call("session_status", request_id="b").data["receipt"], "the action to start")
+            t0 = time.monotonic()
+            assert c.call("session_stop").data["stopped"]
+            ended = Tool(c.wait(waiting))
+            assert time.monotonic() - t0 < 0.5
+            assert ended.bad and ended.data["receipt"]["stopped_by"]["code"] == "session_stopped", ended.data
+            for name, args in (("desktop_observe", {}), ("desktop_act", dict(request_id="c", observation_id=1, steps=[click()]))):
+                assert c.call(name, **args).data["code"] == "session_stopped"
+        time.sleep(1.5)
+        assert app.count() == 0 and app.held() == set()
+
+
+@test
+def emergency_stop():
+    """`blooddive stop` works during a drag, and even when the server is frozen mid-press."""
+    drag = [{"kind": "drag", "x": 600, "y": 400, "to": {"x": 700, "y": 300}}] * 12
+    with Sandbox() as box:
+        app = box.fixture()
+        try:
+            for freeze in (False, True):
+                with box.client("--allow-input") as c:
+                    seen = c.observe()
+                    old = len(app.events("button"))
+                    waiting = c.begin("desktop_act", request_id="d", observation_id=seen.data["observation_id"], steps=drag)
+                    until(lambda: len(app.events("button")) > old and app.held(), "a held button")
+                    if freeze:
+                        c.p.send_signal(signal.SIGSTOP)
+                    t0 = time.monotonic()
+                    out = json.loads(cli("stop", "--json").stdout)
+                    took = time.monotonic() - t0
+                    assert (box.name in out["ended_by_force"]) == freeze, out
+                    until(lambda: not app.held(), "release", 1)
+                    assert took < (1.5 if freeze else 0.5), took
+                    if not freeze:
+                        ended = Tool(c.wait(waiting))
+                        assert ended.data["receipt"]["stopped_by"]["code"] == "session_stopped", ended.data
+                    n = len(app.events("button"))
+                    # A person resuming does not revive a stopped session.
+                    cli("resume")
+                    if not freeze:
+                        assert c.call("desktop_observe").data["code"] == "session_stopped"
+                    time.sleep(0.4)
+                    assert len(app.events("button")) == n, "input after the stop"
+            cli("stop")
+            with box.client("--allow-input") as c:
+                assert c.call("desktop_observe").data["code"] == "session_stopped", "a new server ignored the stop"
+        finally:
+            cli("resume")
+
+
+@test
+def lost_agent_and_lost_server():
+    """Closing stdin or killing the server mid-drag leaves nothing pressed."""
+    drag = [{"kind": "drag", "x": 600, "y": 400, "to": {"x": 700, "y": 300}}] * 12
+    with Sandbox() as box:
+        app = box.fixture()
+        for kill in (False, True):
+            with box.client("--allow-input") as c:
+                seen = c.observe()
+                old = len(app.events("button"))
+                c.begin("desktop_act", request_id="d", observation_id=seen.data["observation_id"], steps=drag)
+                until(lambda: len(app.events("button")) > old and app.held(), "a held button")
+                if kill:
+                    c.p.kill()
+                    c.p.wait()
+                else:
+                    assert c.close() == 0
+                until(lambda: not app.held(), "release", 1)
+
+
+@test
+def authority():
+    """What the person did not grant, no tool call gets."""
+    with Sandbox() as box:
+        app = box.fixture()
+        with box.client() as c:
+            seen = c.observe()
+            assert not seen.data["can_act"]
+            assert c.act(seen, click()).data["code"] == "permission_denied"
+        assert app.count() == 0
+        with Client() as c:
+            assert c.call("desktop_observe").data["code"] == "permission_denied"
+            assert c.call("desktop_act", request_id="a", observation_id=1, steps=[click()]).data["code"] == "permission_denied"
+            assert c.call("session_status").data["mode"] == "none"
+        for args in (["--allow-input"], ["--desktop", "--allow-input"]):
+            done = cli("mcp", *args, ok=False)
+            assert done.returncode != 0 and "never controls" in done.stderr and not done.stdout, done
+        with box.client("--allow-input") as c:
+            c.observe()
+            second = cli("mcp", "--sandbox", box.name, "--allow-input", ok=False)
+            assert second.returncode == 1 and "[busy]" in second.stderr, second
+        with box.client("--allow-input") as c:  # The lock ended with its owner.
+            c.observe()
+
+
+@test
+def bad_requests():
+    """Malformed and hostile arguments are refused before anything is sent."""
+    with Sandbox() as box:
+        app = box.fixture()
+        with box.client("--allow-input") as c:
+            seen = c.observe()
+            good = {"kind": "wait", "ms": 1}
+            for steps in ([], [good] * 13, [click({"x": 1280, "y": 5})], [click({"x": -1, "y": 5})], [click({"x": 1.5, "y": 5})],
+                          [{"kind": "exec", "text": "id"}], [{"kind": "type", "text": "a\nb"}], [{"kind": "type", "text": "a" * 257}],
+                          [{"kind": "key", "keys": "ctrl+nothing"}], [{"kind": "wait", "ms": 99999}], [{**good, "sudo": True}], "x"):
+                got = c.call("desktop_act", request_id="z", observation_id=seen.data["observation_id"], steps=steps)
+                assert got.bad and got.data["code"] == "invalid_argument", (steps, got.data)
+            assert c.call("desktop_act", request_id="z", observation_id=999, steps=[good]).data["code"] == "observation_unknown"
+            for args in ({"region": {"x": 0, "y": 0, "w": 0, "h": 5}}, {"region": {"x": 1279, "y": 0, "w": 2, "h": 5}}, {"max_width": 0},
+                         {"max_width": 99999}, {"format": "bmp"}, {"quality": 0}, {"path": "/etc/passwd"}):
+                got = c.call("desktop_observe", **args)
+                assert got.bad and got.data["code"] == "invalid_argument", (args, got.data)
+            assert c.call("desktop_observe", output="../x").data["code"] == "output_missing"
+            assert not c.act(seen, good, request="z").bad, "a refused request used up its id"
+        assert app.events("button") == []
+
+
+@test
+def geometry():
+    """Regions, scaling and every rotation: the pixel the agent points at is the one it hits."""
+    for args in (["--scale", "1.5"], ["--transform", "90"], ["--transform", "270", "--scale", "1.25"], ["--transform", "180"], ["--size", "3840x2160", "--scale", "2"]):
+        with Sandbox(*args) as box:
+            app = box.fixture()
+            with box.client("--allow-input") as c:
+                for ask in ({}, {"max_width": 640, "max_height": 640}, {"region": "patch"}):
+                    if ask.get("region"):
+                        full, k = c.observe(max_width=4096, max_height=4096), None
+                        out = full.data["output"]
+                        k = out["scale"]
+                        ask = {"region": {"x": int(90 * k), "y": int(90 * k), "w": int(420 * k), "h": int(200 * k)}, "max_width": 300}
+                    seen = c.observe(**ask)
+                    pic, size, crop, out = seen.picture(), seen.data["image"], seen.data["region"], seen.data["output"]
+                    assert (pic.w, pic.h) == (size["width"], size["height"])
+
+                    def place(x, y):  # logical window point to image pixel
+                        return (int((x * out["scale"] - crop["x"] + 0.5) * pic.w / crop["w"]), int((y * out["scale"] - crop["y"] + 0.5) * pic.h / crop["h"]))
+                    assert pic.at(*place(*PATCH)) == app.marker, (args, ask, place(*PATCH), pic.at(*place(*PATCH)))
+                    x, y = place(200, 160)
+                    before = app.count()
+                    got = c.act(seen, click({"x": x, "y": y}), return_observation=False)
+                    assert not got.bad, got.data
+                    until(lambda: app.count() == before + 1, f"a click with {args} {ask}")
+                    hit = app.events("button")[-1]
+                    assert abs(hit["x"] - 200) <= 3 and abs(hit["y"] - 160) <= 3, (args, ask, hit)
+
+
+@test
+def matches_grim():
+    """Our capture and grim's agree on every pixel."""
+    with Sandbox("--size", "800x600") as box:
+        box.fixture()
+        box.run("foot")
+        time.sleep(0.5)
+        run = box.dir / "run"
+        cli("sandbox", "run", "--name", box.name, "--", "sh", "-c", f"grim {run}/g.tmp && mv {run}/g.tmp {run}/g.png")
+        until(lambda: (run / "g.png").exists(), "grim")
+        theirs = Picture((run / "g.png").read_bytes())
+        with box.client() as c:
+            ours = c.observe().picture()
+        assert (ours.w, ours.h) == (theirs.w, theirs.h)
+        n, m = ours.n, theirs.n
+        for y in range(ours.h):
+            assert all(ours.rows[y][i::n] == theirs.rows[y][i::m] for i in range(3)), f"row {y} differs"
+
+
+@test
+def protocol():
+    """Both MCP generations; discovery alone never touches a desktop."""
+    names = ["desktop_observe", "desktop_act", "session_status", "session_stop"]
+    for version in ("2025-06-18", "2025-11-25"):
+        with Client(version=version) as c:
+            assert c.hello["result"]["protocolVersion"] == version and c.hello["result"]["serverInfo"]["name"] == "blooddive"
+            assert [t["name"] for t in c.ask("tools/list")["result"]["tools"]] == names
+            assert "error" in c.ask("no/such")
+            assert c.close() == 0
+    with Client(modern=True) as c:
+        assert "2026-07-28" in json.dumps(c.ask("server/discover")["result"])
+        assert [t["name"] for t in c.ask("tools/list")["result"]["tools"]] == names
+        assert c.call("session_status").data["mode"] == "none"
+    with Client() as c:
+        c.p.stdin.write(b"this is not json\n")
+        assert not c.call("session_status").bad, "one bad line ended the session"
+
+
+@test
+def modern_generation_controls():
+    """The 2026-07-28 generation carries the same see-and-click path."""
+    with Sandbox() as box:
+        app = box.fixture()
+        with box.client("--allow-input", modern=True) as c:
+            seen = c.observe(format="jpeg", quality=80)
+            assert seen.mime == "image/jpeg" and seen.image[:3] == b"\xff\xd8\xff"
+            assert not c.act(seen, click()).bad
+            assert app.count() == 1
+
+
+@test
+def compositor_dies():
+    """Losing the compositor gives a refusal, not a hang, and voids old observations."""
+    with Sandbox() as box:
+        box.fixture()
+        with box.client("--allow-input") as c:
+            seen = c.observe()
+            os.kill(box.init, signal.SIGKILL)
+            t0 = time.monotonic()
+            got = c.act(seen, click())
+            assert got.bad and got.data["code"] in ("desktop_lost", "no_desktop"), got.data
+            assert c.call("desktop_observe").bad and time.monotonic() - t0 < 5
+            assert c.close() == 0
+        again = cli("sandbox", "start", "--name", box.name, ok=False)
+        assert again.returncode == 1 and "stop --name" in again.stderr
+
+
+@test
+def compositor_hangs():
+    """A frozen compositor costs one deadline, never the session's ability to stop."""
+    with Sandbox() as box:
+        box.fixture()
+        sway = [p for p in box.processes() if open(f"/proc/{p}/comm").read().strip() == "sway"]
+        with box.client("--allow-input") as c:
+            c.observe()
+            os.kill(sway[0], signal.SIGSTOP)
+            try:
+                waiting = c.begin("desktop_observe")
+                t0 = time.monotonic()
+                assert c.call("session_status").data["can_observe"] and time.monotonic() - t0 < 0.5
+                got = Tool(c.wait(waiting))
+                assert got.data["code"] == "deadline_exceeded" and time.monotonic() - t0 < 4, got.data
+            finally:
+                os.kill(sway[0], signal.SIGCONT)
+            until(lambda: not c.call("desktop_observe").bad, "recovery")
+
+
+@test
+def sandbox_walls():
+    """A sandboxed program finds no way back to the person's files, display or BloodDive's records."""
+    with Sandbox() as box:
+        out = box.dir / "run" / "probe.txt"
+        script = ('{ env; echo ---; ls -A "$1"; echo ---; ls -A /run/user 2>&1; ls /tmp/.X11-unix 2>&1; echo ---; '
+                  'ls /sys/class/net 2>/dev/null; cat /proc/net/dev | tail -n +3 | cut -d: -f1; echo ---; '
+                  'ls "$XDG_RUNTIME_DIR/.." ; echo ---; hostname; } > "$XDG_RUNTIME_DIR/p" 2>&1; mv "$XDG_RUNTIME_DIR/p" "$2"')
+        cli("sandbox", "run", "--name", box.name, "--", "sh", "-c", script, "sh", os.environ["HOME"], str(out))
+        until(out.exists, "the probe")
+        env, home, run, net, beside, host = out.read_text().split("---\n")
+        assert "DBUS" not in env and "SSH" not in env and "DISPLAY=:" not in env, env
+        allowed = ROOT.relative_to(os.environ["HOME"]).parts[0] if ROOT.is_relative_to(os.environ["HOME"]) else ""
+        assert home.split() in ([], [allowed]), home
+        assert "X0" not in run and beside.split() == ["run"], (run, beside)
+        assert host.strip() == "sandbox"
+
+
+@test
+def command_line():
+    """Exit codes and JSON that scripts can rely on."""
+    assert json.loads(cli("self-check", "--json").stdout)["ok"]
+    assert json.loads(cli("sandbox", "status", "--json").stdout) is not None
+    assert cli("nonsense", ok=False).returncode == 2
+    for name in ("../x", "A", "", "-x", "a" * 33):
+        assert cli("sandbox", "start", f"--name={name}", ok=False).returncode != 0
+    assert cli("windows", "--sandbox", "nosuch", ok=False).returncode == 1
+    doctor = cli("doctor", "--json", ok=False)
+    assert {"sway", "bwrap"} <= {c["name"] for c in json.loads(doctor.stdout)["checks"]}
+    for agent in ("opencode", "opencode-v2", "claude"):
+        assert BIN in json.dumps(json.loads(cli("connect", agent).stdout)) and "--allow-input" not in cli("connect", agent).stdout
+    import tomllib
+    assert tomllib.loads(cli("connect", "codex", "--allow-input").stdout)["mcp_servers"]["blooddive"]["args"][-1] == "--allow-input"
+
+
+def alone(t):
+    """Runs one test in this process. The runner gave it a private runtime directory."""
+    t()
+    left = [p.name for p in RUNTIME.glob("*") if p.is_dir()] if RUNTIME.exists() else []
+    assert not left, f"left behind: {left}"
+
+
+def apart(t):
+    """Runs one test in its own process and runtime directory, so tests cannot meet each other
+    or the person's own sessions."""
+    t0 = time.monotonic()
+    with tempfile.TemporaryDirectory(prefix="bdt-", dir=os.environ["XDG_RUNTIME_DIR"]) as d:
+        p = subprocess.run([sys.executable, __file__, "--alone", t.__name__], env={**os.environ, "XDG_RUNTIME_DIR": d}, capture_output=True, text=True)
+    return t.__name__, p.returncode == 0, time.monotonic() - t0, p.stdout + p.stderr
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--alone"]:
+        alone({t.__name__: t for t in TESTS}[sys.argv[2]])
+        sys.exit()
+    chosen = [t for t in TESTS if not sys.argv[1:] or t.__name__ in sys.argv[1:]]
+    failed = 0
+    with concurrent.futures.ThreadPoolExecutor(min(6, (os.cpu_count() or 2) // 2 or 1)) as pool:
+        for name, ok, took, text in pool.map(apart, chosen):
+            failed += not ok
+            print(f"{'ok  ' if ok else 'FAIL'}  {name}  {took:.1f} s" + ("" if ok else f"\n{text}"), flush=True)
+    print(f"{len(chosen) - failed} passed, {failed} failed")
+    sys.exit(1 if failed or not chosen else 0)

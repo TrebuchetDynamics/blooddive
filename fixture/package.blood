@@ -1,0 +1,12 @@
+/// `blooddive_fixture`: a small window for tests. It logs the input it receives, so a test can
+/// tell what an application saw from what BloodDive says it sent. Never shipped.
+Package {
+    name: "blooddive_fixture"
+    version: "0.1.0"
+    entry: "blooddive_fixture.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "blooddive" }
+        Dep { name: "blooddive_desk", caps: [.Clock, .Env, .Fs, .Net, .Process], allow_ffi: true }
+    ]
+}
