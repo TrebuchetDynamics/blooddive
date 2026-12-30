@@ -18,13 +18,17 @@ On Ubuntu 24.04.5, kernel 7.0, Sway 1.9 with software rendering, x86_64:
 - Claude Code and Codex. `connect` prints their settings; only the format was checked.
 - Ubuntu 26.04 and Sway 1.11, ARM, a graphics card, or a physical screen.
 - `--desktop` on a person's real session. It was tested by posing a sandbox as one.
-- Sessions longer than a few seconds.
+- Sessions longer than a minute. `tests/soak.py` clicks without pause for 40 seconds: 246 clicks, each
+  received once, with no growth in open files.
 
 ## Known limits
 
 - Mirrored (`flipped`) outputs are left out: Sway's software renderer draws no windows on them, so
   the geometry could not be checked.
 - Capture needs `zwlr_screencopy_manager_v1`. The newer `ext-image-copy-capture` is not used.
+- A session refuses new actions after 4,096 of them, because forgetting an old request could let a
+  repeat click twice.
+- Sway may draw the pointer into a picture that did not ask for it.
 - Restarting a sandbox ends its agent session.
 
 Next steps are in the [issues](https://github.com/TrebuchetDynamics/blooddive/issues).
