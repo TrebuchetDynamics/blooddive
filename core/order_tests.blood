@@ -1,0 +1,74 @@
+/// Tries every order of session events up to a fixed length against the real [[Session]], and
+/// checks what must hold in all of them.
+namespace blooddive
+
+priv const EVENTS: u64 = 9
+priv const LENGTH: u64 = 6
+
+priv fn quiet_desk(windows: u64) -> Snapshot {
+    let box = Box2 { x: 0, y: 0, width: 100, height: 100 }
+    let s = Snapshot { outputs: [Output { name: "A", logical: box, raster: Raster { w: 100, h: 100 }, scale_milli: 1000, turn: .Normal, workspace: "1", focused: true }], windows: [] }
+    for i in 0..windows { s.windows.push(Window { id: i, app_id: "a", output: "A", workspace: "1", logical: box, focused: true, visible: true, floating: false, fullscreen: false }) }
+    s
+}
+
+priv fn wait_request(id: str, observation: u64) -> ActRequest { ActRequest { request_id: id.clone(), observation_id: observation, steps: [.Wait { ms: 1 }], return_observation: false } }
+
+/// Plays the order numbered `n` and returns how many actions ran.
+priv fn play(n: u64, mode: Mode) -> u64 fails { Refusal } {
+    let s = Session.new(mode)
+    let view = View.fit(Raster { w: 100, h: 100 }, .None, 100, 100)?
+    let (code, windows, seen, seen_windows) = (n, 0u64, 0u64, 0u64)
+    let (stopped, cancelled, pending) = (false, false, false)
+    let running: Option<str> = .None
+    let ran: Vec<str> = []
+    for _ in 0..LENGTH {
+        let event = code % EVENTS
+        code = code / EVENTS
+        match event {
+            0 => match try s.observed("A", view, quiet_desk(windows).context("A"), 0) {
+                .Ok(id) => { assert !stopped; seen = id; seen_windows = windows }
+                .Err(_) => { assert stopped }
+            },
+            1 => { windows += 1 }
+            2 | 3 => {
+                let id = if event == 2 { "p" } else { "q" }
+                let answer = try s.admit(wait_request(id, seen), 1, quiet_desk(windows))
+                if answer is .Ok(a) {
+                    match a {
+                        .Run { .. } => {
+                            assert mode is .Control && !stopped && !cancelled && running is .None
+                            assert seen > 0 && seen_windows == windows
+                            assert !ran.contains(id)
+                            ran.push(id.clone())
+                            running = .Some(id)
+                        }
+                        .Known { .. } => { assert ran.contains(id) }
+                    }
+                }
+            }
+            4 => if running is .Some(id) { s.finish(id, .Dispatched, 1, .None); running = .None },
+            5 => { let ok = (try s.begin()).is_ok(); assert ok == !pending; if ok { pending = true; cancelled = false } }
+            6 => { s.cancel(); cancelled = pending }
+            7 => { s.stop(); stopped = true }
+            _ => if running is .None { s.end(); pending = false; cancelled = false },
+        }
+        assert s.is_stopped() == stopped
+        assert (try s.may_continue()).is_ok() == (!stopped && !cancelled)
+    }
+    ran.len()
+}
+
+test "no order of events runs an action twice, after a stop, or without a grant" {
+    let total: u64 = 1
+    for _ in 0..LENGTH { total = total * EVENTS }
+    let (some, two) = (0u64, 0u64)
+    for n in 0..total {
+        let ran = play(n, .Control)?
+        if ran > 0 { some += 1 }
+        if ran > 1 { two += 1 }
+        assert play(n, .Observe)? == 0
+    }
+    // The orders are worth trying only if many of them do run actions.
+    assert some > 100 && two > 0
+}
