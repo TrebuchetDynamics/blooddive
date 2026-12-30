@@ -1,0 +1,116 @@
+/// Screen capture through `zwlr_screencopy_manager_v1`, into shared memory the compositor fills.
+namespace blooddive_desk
+
+/// Shared memory for one frame, kept between captures because the size rarely changes.
+priv linear struct Buffer { file: std.os.Fd, pool: u32, id: u32, layout: blooddive.FrameLayout, format: u32, len: u64 }
+
+pub linear struct Screen { priv manager: u32, priv shm: u32, priv outputs: Vec<(str, u32)>, priv buffer: Option<Buffer>, priv dir: str }
+
+/// Binds what capture needs. `dir` must be private to this user; shared memory is created there.
+pub fn Screen.open(mut w: Wayland, dir: str, deadline_ns: u64) -> Screen
+    needs { std.os.Libc, std.sys.Clock, std.sys.Net } fails { blooddive.Refusal } {
+    let manager = w.need("zwlr_screencopy_manager_v1", 3)?
+    let shm = w.need("wl_shm", 1)?
+    let ids: Vec<u32> = []
+    for g in w.globals.clone() { if g.interface == "wl_output" { ids.push(w.bind(g, 4)) } }
+    let outputs: Vec<(str, u32)> = []
+    for m in w.roundtrip(deadline_ns)? {
+        // wl_output.name, since version 4.
+        if m.opcode == 4 && ids.contains(m.object) { outputs.push((m.text(0), m.object)) }
+    }
+    Screen { manager, shm, outputs, buffer: .None, dir: dir.clone() }
+}
+
+pub fn Screen.close(move s: Screen) needs { std.sys.Fs } {
+    let Screen { buffer, .. } = move s
+    match move buffer { .None => (), .Some(b) => { let Buffer { file, .. } = move b; std.sys.Fs.close_quiet(move file) } }
+}
+
+pub fn Screen.output_object(s: Screen, name: str) -> Option<u32> {
+    for o in s.outputs { if o.0 == name { return .Some(o.1) } }
+    .None
+}
+
+/// Installs `next` and frees the buffer it replaces, on both sides of the connection.
+priv fn Screen.swap_buffer(mut s: Screen, mut w: Wayland, move next: Option<Buffer>) needs { std.sys.Fs } {
+    match move std.mem.replace(mut s.buffer, move next) {
+        .None => (),
+        .Some(old) => {
+            let Buffer { file, pool, id, .. } = move old
+            w.simple(id, 0)
+            w.simple(pool, 1)
+            std.sys.Fs.close_quiet(move file)
+        }
+    }
+}
+
+/// Makes `s.buffer` match the frame the compositor is about to send.
+priv fn Screen.prepare(mut s: Screen, mut w: Wayland, layout: blooddive.FrameLayout, format: u32, deadline_ns: u64)
+    needs { FdSys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } fails { blooddive.Refusal } {
+    let fits = match s.buffer { .Some(b) => b.layout.size == layout.size && b.layout.stride == layout.stride && b.format == format, .None => false }
+    if fits { return }
+    let len = layout.byte_len()?
+    s.swap_buffer(mut w, .None)
+    let file = shared_file(s.dir, len)?
+    let pool = w.new_id()
+    let ask = blooddive.Requests.new()
+    ask.begin(s.shm, 0); ask.uint(pool); ask.uint(len.to_u32()); ask.end()
+    match try w.send_fd(ask, file, deadline_ns) {
+        .Ok(_) => (),
+        .Err(e) => { std.sys.Fs.close_quiet(move file); fail e }
+    }
+    let id = w.new_id()
+    w.tx.begin(pool, 0)
+    w.tx.uint(id); w.tx.int(0)
+    w.tx.uint(layout.size.w); w.tx.uint(layout.size.h); w.tx.uint(layout.stride); w.tx.uint(format)
+    w.tx.end()
+    s.swap_buffer(mut w, .Some(Buffer { file, pool, id, layout, format, len }))
+}
+
+/// One frame of `output`, upright. The cursor is drawn only when asked for.
+pub fn Screen.capture(mut s: Screen, mut w: Wayland, output: blooddive.Output, cursor: bool, deadline_ns: u64) -> image.Image
+    needs { FdSys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } fails { blooddive.Refusal } {
+    let .Some(object) = s.output_object(output.name) else { fail blooddive.Refusal.new(.OutputMissing, "the compositor does not offer that output for capture") }
+    let frame = w.new_id()
+    w.tx.begin(s.manager, 0); w.tx.uint(frame); w.tx.int(if cursor { 1 } else { 0 }); w.tx.uint(object); w.tx.end()
+    let offer: Option<(blooddive.FrameLayout, u32)> = .None
+    let inverted = false
+    loop {
+        let .Some(m) = w.event(deadline_ns)? else { fail blooddive.Refusal.new(.DeadlineExceeded, "the compositor did not deliver a frame in time") }
+        if m.object != frame { continue }
+        match m.opcode {
+            // buffer: a shared-memory layout the compositor can fill
+            0 => if offer is .None && blooddive.PixelOrder.from_shm(m.word(0)) is .Some(order) {
+                let size = blooddive.Raster { w: m.word(1), h: m.word(2) }
+                offer = .Some((blooddive.FrameLayout { size, stride: m.word(3), order, y_invert: false }, m.word(0)))
+            },
+            1 => { inverted = m.word(0) & 1 != 0 }
+            2 => break,
+            3 => { w.simple(frame, 1); fail blooddive.Refusal.new(.CaptureFailed, "the compositor refused to capture this output") }
+            // buffer_done: every layout has been offered, so choose and copy
+            6 => {
+                let .Some(pick) = offer else { w.simple(frame, 1); fail blooddive.Refusal.new(.UnsupportedCapability, "no supported pixel format was offered") }
+                s.prepare(mut w, pick.0, pick.1, deadline_ns)?
+                let id = match s.buffer { .Some(b) => b.id, .None => 0u32 }
+                w.tx.begin(frame, 0); w.tx.uint(id); w.tx.end()
+            }
+            _ => (),
+        }
+    }
+    w.simple(frame, 1)
+    let bytes = std.bytes.Bytes.new()
+    let layout = match s.buffer {
+        .Some(b) => {
+            bytes = std.bytes.Bytes.with_capacity(b.len)
+            while bytes.len() < b.len {
+                let n = std.sys.Fs.read_at(b.file, bytes.len(), b.len - bytes.len(), mut bytes) catch { _ => 0 }
+                if n == 0 { fail blooddive.Refusal.new(.CaptureFailed, "the frame could not be read") }
+            }
+            blooddive.FrameLayout { y_invert: inverted, ..b.layout }
+        }
+        .None => fail blooddive.Refusal.new(.CaptureFailed, "no frame was delivered"),
+    }
+    let up = output.turn.upright(layout.size)
+    if up != output.raster { fail blooddive.Refusal.new(.StaleContext, "the output changed size during capture") }
+    image.Image { w: up.w, h: up.h, pixels: blooddive.upright_rgba(bytes.view_of(), layout, output.turn)? }
+}

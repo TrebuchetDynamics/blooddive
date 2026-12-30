@@ -1,0 +1,260 @@
+/// Disposable Sway desktops.
+///
+/// A sandbox is a headless Sway inside `bwrap`, in its own PID, IPC, user and (unless asked
+/// otherwise) network namespaces. It sees the system read-only, an empty home, and nothing of
+/// the person's desktop: no host runtime directory, D-Bus, display or environment. Ending its
+/// first process ends every process in it, because the kernel does that for PID namespaces.
+///
+/// BloodDive's own record sits beside the directory the sandbox can write, never inside it, so
+/// a sandboxed program cannot redirect BloodDive to another desktop.
+namespace blooddive_desk
+
+pub struct SandboxPlan {
+    pub name: str, pub width: u32 = 1280, pub height: u32 = 720, pub scale: str = "1", pub transform: str = "normal",
+    pub outputs: u64 = 1, pub network: bool = false, pub share: Vec<str> = [], pub share_rw: Vec<str> = [],
+}
+
+/// What is written to `state.json`. `init_start` guards against a reused process id.
+@derive(std.Json, Show, Eq)
+pub struct Sandbox { pub name: str, pub init_pid: u32, pub init_start: u64, pub network: bool, pub shared: Vec<str> }
+
+/// Letters, digits and hyphens. Names become path parts.
+pub fn check_name(name: str) fails { blooddive.Refusal } {
+    let ok = name.len() > 0 && name.len() <= 32
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || (b == '-' && i > 0)) { ok = false }
+    }
+    if !ok { fail blooddive.Refusal.new(.InvalidArgument, "a sandbox name is 1 to 32 lowercase letters, digits or hyphens") }
+}
+
+priv fn env(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? "" }
+
+/// `$XDG_RUNTIME_DIR/blooddive`, created private when `create` is set. Refuses a directory
+/// that another user owns or can enter.
+pub fn root_dir(create: bool) -> str needs { std.sys.Env, std.sys.Fs } fails { blooddive.Refusal } {
+    let base = env("XDG_RUNTIME_DIR")
+    if !base.starts_with("/") || base.contains(" ") || base.contains("\"") { fail blooddive.Refusal.new(.NoDesktop, "XDG_RUNTIME_DIR is not usable") }
+    let root = "$base/blooddive"
+    if create { private_dir(root)? }
+    root
+}
+
+priv fn private_dir(path: str) needs { std.sys.Fs } fails { blooddive.Refusal } {
+    std.sys.Fs.create_dir_mode(path, 0o700) catch { e => if !(e.kind is .Exists) { fail blooddive.Refusal.new(.ResourceLimit, "cannot create $path") } }
+    let st = std.sys.Fs.lstat(path) catch { _ => fail blooddive.Refusal.new(.NoDesktop, "cannot inspect $path") }
+    if !(st.kind is .Dir) || st.mode & 0o077 != 0 { fail blooddive.Refusal.new(.PermissionDenied, "$path must be a private directory") }
+}
+
+pub fn Sandbox.dir(name: str) -> str needs { std.sys.Env, std.sys.Fs } fails { blooddive.Refusal } { check_name(name)?; "${root_dir(false)?}/$name" }
+
+/// Fields 4 (parent) and 22 (start time) of `/proc/PID/stat`. The name in field 2 may hold
+/// spaces and parentheses, so counting starts after the last `)`.
+priv fn proc_stat(pid: u32) -> Option<(u32, u64)> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("/proc/$pid/stat") catch { _ => return .None }
+    let close: u64 = 0
+    for i in 0..text.len() { if text.byte(i) == ')' { close = i } }
+    let f = text[close + 1..text.len()].trim().split(" ")
+    if f.len() < 20 { return .None }
+    let parent = std.num.parse_u64(f[1]) catch { _ => return .None }
+    let start = std.num.parse_u64(f[19]) catch { _ => return .None }
+    .Some((parent.to_u32(), start))
+}
+
+pub fn Sandbox.is_alive(s: Sandbox) -> bool needs { std.sys.Fs } {
+    if proc_stat(s.init_pid) is .Some(p) { p.1 == s.init_start } else { false }
+}
+
+/// Whether process `pid` runs inside this sandbox.
+pub fn Sandbox.contains(s: Sandbox, pid: u32) -> bool needs { std.sys.Fs } {
+    if !s.is_alive() { return false }
+    let at = pid
+    for _ in 0..64u64 {
+        if at == s.init_pid { return true }
+        let .Some(p) = proc_stat(at) else { return false }
+        if p.0 <= 1 { return false }
+        at = p.0
+    }
+    false
+}
+
+pub fn Sandbox.load(name: str) -> Sandbox needs { std.sys.Env, std.sys.Fs } fails { blooddive.Refusal } {
+    let dir = Sandbox.dir(name)?
+    let text = std.sys.Fs.read_text("$dir/state.json") catch { _ => fail blooddive.Refusal.new(.NoDesktop, "no sandbox is named $name; start one with: blooddive sandbox start --name $name") }
+    let s: Sandbox = std.json.decode<Sandbox>(text) catch { _ => fail blooddive.Refusal.new(.NoDesktop, "the record of sandbox $name is damaged") }
+    if !s.is_alive() { fail blooddive.Refusal.new(.NoDesktop, "sandbox $name is no longer running") }
+    s
+}
+
+pub fn Sandbox.list() -> Vec<Sandbox> needs { std.sys.Env, std.sys.Fs } fails { blooddive.Refusal } {
+    let out: Vec<Sandbox> = []
+    let rows = std.sys.Fs.list(root_dir(false)?) catch { _ => return [] }
+    for r in rows { match try Sandbox.load(r.name) { .Ok(s) => out.push(move s), .Err(_) => () } }
+    out
+}
+
+pub fn Sandbox.target(s: Sandbox) -> Target needs { std.sys.Env, std.sys.Fs } fails { blooddive.Refusal } {
+    let run = "${Sandbox.dir(s.name)?}/run"
+    Target { wayland: "$run/wayland-1", sway: "$run/sway.sock", sandbox: .Some(s.clone()) }
+}
+
+priv fn sway_config(p: SandboxPlan) -> str {
+    // Focus moves only on a click, so moving the pointer cannot invalidate an observation.
+    let out = "xwayland disable\nfocus_follows_mouse no\ndefault_border none\ndefault_floating_border none\n"
+    for i in 1..=p.outputs {
+        out.push("output HEADLESS-$i mode --custom ${p.width}x${p.height}@60Hz scale ${p.scale} transform ${p.transform}\n")
+    }
+    out
+}
+
+priv fn bwrap_args(p: SandboxPlan, run: str, conf: str, home: str) -> Vec<str> fails { blooddive.Refusal } {
+    let a: Vec<str> = []
+    for x in ["--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--hostname", "sandbox", "--unshare-cgroup-try", "--new-session", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"] { a.push(x.clone()) }
+    if !p.network { a.push("--unshare-net") }
+    for d in ["/tmp", "/run", "/home", "/mnt", "/media", "/root", home.clone()] { a.push("--tmpfs"); a.push(d.clone()) }
+    for d in p.share { check_share(d)?; a.push("--ro-bind"); a.push(d.clone()); a.push(d.clone()) }
+    for d in p.share_rw { check_share(d)?; a.push("--bind"); a.push(d.clone()); a.push(d.clone()) }
+    a.push("--bind"); a.push(run.clone()); a.push(run.clone())
+    a.push("--ro-bind"); a.push(conf.clone()); a.push("/run/blooddive.conf")
+    a.push("--clearenv")
+    let vars: Vec<(str, str)> = [
+        ("PATH", "/usr/local/bin:/usr/bin:/bin"), ("LANG", "C.UTF-8"), ("HOME", "$run/home"), ("XDG_RUNTIME_DIR", run.clone()),
+        ("XDG_SESSION_TYPE", "wayland"), ("XDG_CURRENT_DESKTOP", "sway"), ("SWAYSOCK", "$run/sway.sock"),
+        ("WLR_BACKENDS", "headless"), ("WLR_HEADLESS_OUTPUTS", "${p.outputs}"), ("WLR_LIBINPUT_NO_DEVICES", "1"),
+        ("WLR_RENDERER", "pixman"), ("LIBGL_ALWAYS_SOFTWARE", "1"), ("GDK_BACKEND", "wayland"), ("QT_QPA_PLATFORM", "wayland"),
+        ("MOZ_ENABLE_WAYLAND", "1"),
+    ]
+    for v in vars { a.push("--setenv"); a.push(v.0.clone()); a.push(v.1.clone()) }
+    a.push("--chdir"); a.push("$run/home")
+    for x in ["sway", "-c", "/run/blooddive.conf"] { a.push(x.clone()) }
+    a
+}
+
+priv fn check_share(d: str) fails { blooddive.Refusal } {
+    if !d.starts_with("/") || d == "/" { fail blooddive.Refusal.new(.InvalidArgument, "share an absolute path other than /") }
+}
+
+pub fn Sandbox.start(p: SandboxPlan) -> Sandbox
+    needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process } fails { blooddive.Refusal } {
+    check_name(p.name)?
+    if p.outputs == 0 || p.outputs > 4 { fail blooddive.Refusal.new(.InvalidArgument, "a sandbox has 1 to 4 outputs") }
+    if !(blooddive.Raster { w: p.width, h: p.height }).is_valid() { fail blooddive.Refusal.new(.InvalidArgument, "the size is out of range") }
+    if blooddive.Turn.from_sway(p.transform) is .None { fail blooddive.Refusal.new(.InvalidArgument, "transform must be normal, 90, 180 or 270") }
+    let scale = std.num.parse_f64(p.scale) catch { _ => 0.0 }
+    if !(scale >= 0.5 && scale <= 4.0) { fail blooddive.Refusal.new(.InvalidArgument, "scale must be 0.5 to 4") }
+    let root = root_dir(true)?
+    let dir = "$root/${p.name}"
+    // Creating the directory is the claim: two starts of one name cannot both succeed.
+    std.sys.Fs.create_dir_mode(dir, 0o700) catch { e => {
+        if !(e.kind is .Exists) { fail blooddive.Refusal.new(.ResourceLimit, "cannot create $dir") }
+        if (try Sandbox.load(p.name)) is .Ok(_) { fail blooddive.Refusal.new(.Busy, "sandbox ${p.name} is already running") }
+        fail blooddive.Refusal.new(.Busy, "sandbox ${p.name} left files behind; clear them with: blooddive sandbox stop --name ${p.name}")
+    } }
+    match try launch(p, dir) {
+        .Ok(s) => s,
+        .Err(e) => { std.sys.Fs.remove_tree(dir) catch { _ => () }; fail e }
+    }
+}
+
+priv fn launch(p: SandboxPlan, dir: str) -> Sandbox
+    needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process } fails { blooddive.Refusal } {
+    let run = "$dir/run"
+    let conf = "$dir/sway.conf"
+    let log = "$dir/sway.log"
+    let shared = p.share.clone()
+    for d in p.share_rw { shared.push("$d (writable)") }
+    try {
+        std.sys.Fs.create_dir_mode(run, 0o700)?
+        std.sys.Fs.create_dir_mode("$run/home", 0o700)?
+        std.sys.write_text(conf, sway_config(p))?
+    } catch { _ => fail blooddive.Refusal.new(.ResourceLimit, "cannot prepare $dir") }
+    let cmd = std.sys.command("bwrap")
+    cmd.args = bwrap_args(p, run, conf, env("HOME"))?
+    cmd.stdout = .File { path: log.clone() }
+    cmd.stderr = .File { path: log.clone(), append: true }
+    let options = std.sys.SpawnOptions {
+        stdin: .Null, stdout: .File { path: log.clone() }, stderr: .File { path: log.clone(), append: true },
+        own_group: true, reset_sigpipe: true, detached: true,
+    }
+    let child = std.sys.spawn_io(cmd, options) catch { _ => fail blooddive.Refusal.new(.UnsupportedCapability, "cannot run bwrap; install bubblewrap and sway") }
+    let outer = match std.sys.IoChild.detach(move child) {
+        .Ok(pid) => pid,
+        .Err(e) => { let std.sys.IoDetachError { child, .. } = move e; std.sys.IoChild.abort(move child); fail blooddive.Refusal.new(.UnsupportedCapability, "cannot detach the sandbox") }
+    }
+    let deadline = std.sys.Clock.now() + 10_000 * MS
+    loop {
+        if first_child(outer) is .Some(pid) {
+            if proc_stat(pid) is .Some(st) {
+                let s = Sandbox { name: p.name.clone(), init_pid: pid, init_start: st.1, network: p.network, shared: shared.clone() }
+                if answers(s, run) {
+                    std.sys.Fs.write_atomic("$dir/state.json", std.bytes.of_str(std.json.encode(s))) catch { _ => { s.kill(); fail blooddive.Refusal.new(.ResourceLimit, "cannot record the sandbox") } }
+                    return s
+                }
+                if std.sys.Clock.now() > deadline { s.kill() }
+            }
+        }
+        let gone = proc_stat(outer) is .None || first_child(outer) is .None && std.sys.Clock.now() + 9_000 * MS > deadline
+        if gone || std.sys.Clock.now() > deadline {
+            let _ = try std.sys.Process.kill(outer.to_u64(), 9)
+            fail blooddive.Refusal.new(.UnsupportedCapability, "the sandbox did not start: ${last_line(log)}")
+        }
+        std.time.sleep(std.time.millis(20))
+    }
+}
+
+/// Sway answers on both sockets, from inside this sandbox.
+priv fn answers(s: Sandbox, run: str) -> bool needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } {
+    let t = Target { wayland: "$run/wayland-1", sway: "$run/sway.sock", sandbox: .Some(s.clone()) }
+    match try Desk.open(t) { .Ok(d) => { Desk.close(move d); true }, .Err(_) => false }
+}
+
+priv fn first_child(pid: u32) -> Option<u32> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("/proc/$pid/task/$pid/children") catch { _ => return .None }
+    let words = text.trim().split(" ")
+    let n = std.num.parse_u64(words[0]) catch { _ => return .None }
+    .Some(n.to_u32())
+}
+
+priv fn last_line(path: str) -> str needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch { _ => return "no log" }
+    let lines = text.trim().lines()
+    if lines.len() == 0 { "bwrap printed nothing" } else { lines[lines.len() - 1].clone() }
+}
+
+priv fn Sandbox.kill(s: Sandbox) needs { std.sys.Fs, std.sys.Process } {
+    if s.is_alive() { let _ = try std.sys.Process.kill(s.init_pid.to_u64(), 9) }
+}
+
+/// Ends every process in the sandbox, waits until they are gone, and removes its files.
+pub fn Sandbox.stop(name: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { blooddive.Refusal } {
+    let dir = Sandbox.dir(name)?
+    if !(std.sys.Fs.exists(dir) catch { _ => false }) { fail blooddive.Refusal.new(.NoDesktop, "no sandbox is named $name") }
+    let found = try Sandbox.load(name)
+    if found is .Ok(s) {
+        s.kill()
+        let deadline = std.sys.Clock.now() + 5_000 * MS
+        while s.is_alive() {
+            if std.sys.Clock.now() > deadline { fail blooddive.Refusal.new(.DeadlineExceeded, "sandbox $name did not end") }
+            std.time.sleep(std.time.millis(5))
+        }
+    }
+    std.sys.Fs.remove_tree(dir) catch { _ => fail blooddive.Refusal.new(.ResourceLimit, "cannot remove $dir") }
+}
+
+/// Starts a program inside the sandbox. The words become one quoted line of a script, because
+/// Sway's `exec` would otherwise parse them twice.
+pub fn Sandbox.run(s: Sandbox, argv: [str])
+    needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net } fails { blooddive.Refusal } {
+    if argv.len() == 0 { fail blooddive.Refusal.new(.InvalidArgument, "name a program to run") }
+    let run = "${Sandbox.dir(s.name)?}/run"
+    let line = "#!/bin/sh\nexec"
+    for a in argv { line.push(" '${a.replace("'", "'\\''")}'") }
+    line.push("\n")
+    let script = "$run/launch-${std.sys.Clock.now()}.sh"
+    std.sys.write_text(script, line) catch { _ => fail blooddive.Refusal.new(.ResourceLimit, "cannot write the launch script") }
+    let deadline = std.sys.Clock.now() + 2_000 * MS
+    let sway = Sway.connect("$run/sway.sock")?
+    let got = try sway.ask(.RunCommand, "exec sh $script", deadline)
+    Sway.close(move sway)
+    if !got?.contains("\"success\": true") { fail blooddive.Refusal.new(.DispatchFailed, "Sway refused to start the program") }
+}

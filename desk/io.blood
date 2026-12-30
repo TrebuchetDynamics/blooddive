@@ -1,0 +1,49 @@
+/// Socket reads and writes that always end by a deadline.
+namespace blooddive_desk
+
+pub const MS: u64 = 1_000_000
+
+priv fn lost(what: str) -> blooddive.Refusal { blooddive.Refusal.new(.DesktopLost, what) }
+
+/// Waits until `fd` is ready for `events`. False means the deadline passed.
+priv fn ready(fd: std.os.Fd, events: i16, deadline_ns: u64) -> bool needs { std.os.Libc, std.sys.Clock } fails { blooddive.Refusal } {
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= deadline_ns { return false }
+        let ms = std.num.min((deadline_ns - now + MS - 1) / MS, 60_000).to_i32()
+        let batch = std.os.poll_batch(fd.borrow().raw_fd(), events)
+        match try std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(1), ms) {
+            .Ok(n) => if n > 0 { return true },
+            .Err(e) => if e.code != std.os.EINTR { fail lost("waiting on the compositor failed") },
+        }
+    }
+}
+
+priv fn send_all(fd: std.os.Fd, bytes: std.bytes.Bytes, deadline_ns: u64) needs { std.os.Libc, std.sys.Clock, std.sys.Net } fails { blooddive.Refusal } {
+    let at: u64 = 0
+    while at < bytes.len() {
+        match try std.sys.Net.send_from(fd, bytes, at) {
+            .Ok(n) => { at += n }
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { fail lost("the compositor closed the connection") }
+                if !ready(fd, std.os.POLLOUT, deadline_ns)? { fail blooddive.Refusal.new(.DeadlineExceeded, "the compositor stopped reading") }
+            }
+        }
+    }
+}
+
+/// Reads whatever is available, up to `max`, waiting until the deadline for the first byte.
+priv fn recv_some(fd: std.os.Fd, mut into: std.bytes.Bytes, max: u64, deadline_ns: u64) needs { std.os.Libc, std.sys.Clock, std.sys.Net } fails { blooddive.Refusal } {
+    loop {
+        if !ready(fd, std.os.POLLIN, deadline_ns)? { fail blooddive.Refusal.new(.DeadlineExceeded, "the compositor did not answer in time") }
+        match try std.sys.Net.recv_upto(fd, mut into, max) {
+            .Ok(n) => { if n == 0 { fail lost("the compositor closed the connection") }; return }
+            .Err(e) => if !(e.kind is .WouldBlock) { fail lost("reading from the compositor failed") },
+        }
+    }
+}
+
+/// Connects without waiting. `std.sys.Unix` would do, but only one thread may use that service.
+priv fn dial(path: str, what: str) -> std.os.Fd needs { std.os.Libc } fails { blooddive.Refusal } {
+    std.os.unix_connect_nonblocking(path) catch { _ => fail blooddive.Refusal.new(.NoDesktop, "cannot connect to the $what socket") }
+}

@@ -1,0 +1,127 @@
+/// Virtual pointer and keyboard. Both belong to this connection, so the compositor removes them
+/// if the process dies. Everything pressed is tracked, and [[Input.release]] lets go of it.
+namespace blooddive_desk
+
+pub struct Input {
+    /// Set only by [[Input.open]]. Without it there are no devices to send through.
+    pub granted: bool,
+    priv seat: u32, priv pointers: u32, priv keyboards: u32,
+    /// One pointer per output, so coordinates never depend on the layout.
+    priv pointer: Option<(str, u32)>, priv keyboard: Option<u32>, priv keymap: blooddive.Keymap, priv sent_keys: u64,
+    pub held: blooddive.Held, priv dir: str, priv start_ns: u64,
+}
+
+pub fn Input.none() -> Input {
+    Input {
+        granted: false, seat: 0, pointers: 0, keyboards: 0, pointer: .None, keyboard: .None, keymap: blooddive.Keymap { syms: [] },
+        sent_keys: 0, held: blooddive.Held.none(), dir: "", start_ns: 0,
+    }
+}
+
+/// Creates the devices now rather than on first use: a program learns that a pointer exists
+/// only after it appears, and would miss a click sent at that moment.
+pub fn Input.open(mut w: Wayland, dir: str, deadline_ns: u64) -> Input
+    needs { FdSys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } fails { blooddive.Refusal } {
+    let seat = w.need("wl_seat", 5)?
+    let pointers = w.need("zwlr_virtual_pointer_manager_v1", 2)?
+    let keyboards = w.need("zwp_virtual_keyboard_manager_v1", 1)?
+    // This pointer is never used. It keeps the seat's pointer alive while others come and go.
+    let anchor = w.new_id()
+    w.tx.begin(pointers, 0); w.tx.uint(seat); w.tx.uint(anchor); w.tx.end()
+    let i = Input {
+        granted: true, seat, pointers, keyboards, pointer: .None, keyboard: .None, keymap: blooddive.Keymap { syms: [] }, sent_keys: 0,
+        held: blooddive.Held.none(), dir: dir.clone(), start_ns: std.sys.Clock.now(),
+    }
+    i.load_keys(mut w, ["space"], deadline_ns)?
+    let _ = w.roundtrip(deadline_ns)?
+    std.time.sleep(std.time.millis(50))
+    i
+}
+
+priv fn Input.ms(i: Input) -> u32 needs { std.sys.Clock } { ((std.sys.Clock.now() - i.start_ns) / MS).to_u32() }
+
+priv fn Input.pointer_on(mut i: Input, mut w: Wayland, output: str, object: u32) -> u32 {
+    if i.pointer is .Some(p) {
+        if p.0 == output { return p.1 }
+        w.simple(p.1, 8)
+    }
+    let id = w.new_id()
+    w.tx.begin(i.pointers, 2); w.tx.uint(i.seat); w.tx.uint(object); w.tx.uint(id); w.tx.end()
+    i.pointer = .Some((output.clone(), id))
+    id
+}
+
+pub fn Input.move_to(mut i: Input, mut w: Wayland, output: str, object: u32, at: blooddive.OutputPoint) needs { std.sys.Clock } {
+    let p = i.pointer_on(mut w, output, object)
+    w.tx.begin(p, 1)
+    w.tx.uint(i.ms()); w.tx.uint(at.x); w.tx.uint(at.y); w.tx.uint(at.x_extent); w.tx.uint(at.y_extent)
+    w.tx.end()
+    w.simple(p, 4)
+}
+
+pub fn Input.button(mut i: Input, mut w: Wayland, code: u32, down: bool) needs { std.sys.Clock } {
+    let .Some(p) = i.pointer else { return }
+    w.tx.begin(p.1, 2); w.tx.uint(i.ms()); w.tx.uint(code); w.tx.uint(if down { 1 } else { 0 }); w.tx.end()
+    w.simple(p.1, 4)
+    if down { i.held.buttons.push(code) } else { i.held.buttons.retain { b => b != code } }
+}
+
+/// One wheel notch. `axis` 0 is vertical, 1 horizontal.
+pub fn Input.notch(mut i: Input, mut w: Wayland, axis: u32, dir: i32) needs { std.sys.Clock } {
+    let .Some(p) = i.pointer else { return }
+    let t = i.ms()
+    w.tx.begin(p.1, 5); w.tx.uint(0); w.tx.end()
+    // 15 is the distance wheel mice report for one notch.
+    w.tx.begin(p.1, 7); w.tx.uint(t); w.tx.uint(axis); w.tx.fixed(15 * dir); w.tx.int(dir); w.tx.end()
+    w.simple(p.1, 4)
+}
+
+/// Makes sure the uploaded keymap can produce every one of `syms`.
+pub fn Input.load_keys(mut i: Input, mut w: Wayland, syms: [str], deadline_ns: u64)
+    needs { FdSys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } fails { blooddive.Refusal } {
+    // Codes above 255 do not reach X11-era clients, so start over well before that.
+    if i.keymap.syms.len() + syms.len() > 240 { i.keymap.syms.clear(); i.sent_keys = 0 }
+    for s in syms { let _ = i.keymap.code(s) }
+    if i.keymap.syms.len() == i.sent_keys && i.keyboard.is_some() { return }
+    let kb = match i.keyboard {
+        .Some(k) => k,
+        .None => {
+            let id = w.new_id()
+            w.tx.begin(i.keyboards, 0); w.tx.uint(i.seat); w.tx.uint(id); w.tx.end()
+            i.keyboard = .Some(id)
+            id
+        }
+    }
+    let text = i.keymap.text()
+    let len = text.len() + 1
+    let file = shared_file(i.dir, len)?
+    defer std.sys.Fs.close_quiet(move file)
+    let _ = std.sys.Fs.write_at(file, 0, std.bytes.of_str(text)) catch { _ => fail blooddive.Refusal.new(.ResourceLimit, "cannot write the keymap") }
+    let ask = blooddive.Requests.new()
+    ask.begin(kb, 0); ask.uint(1); ask.uint(len.to_u32()); ask.end()
+    w.send_fd(ask, file, deadline_ns)?
+    i.sent_keys = i.keymap.syms.len()
+}
+
+pub fn Input.mods(mut i: Input, mut w: Wayland, mods: u32) {
+    let .Some(kb) = i.keyboard else { return }
+    w.tx.begin(kb, 2); w.tx.uint(mods); w.tx.uint(0); w.tx.uint(0); w.tx.uint(0); w.tx.end()
+    i.held.mods = mods
+}
+
+pub fn Input.key(mut i: Input, mut w: Wayland, sym: str, down: bool) needs { std.sys.Clock } {
+    let .Some(kb) = i.keyboard else { return }
+    let code = i.keymap.code(sym)
+    w.tx.begin(kb, 1); w.tx.uint(i.ms()); w.tx.uint(code); w.tx.uint(if down { 1 } else { 0 }); w.tx.end()
+    if down { i.held.keys.push(code) } else { i.held.keys.retain { k => k != code } }
+}
+
+/// Lets go of everything held. Queues nothing when nothing is held.
+pub fn Input.release(mut i: Input, mut w: Wayland) needs { std.sys.Clock } {
+    for b in i.held.buttons.clone() { i.button(mut w, b, false) }
+    if i.keyboard is .Some(kb) {
+        for k in i.held.keys.clone() { w.tx.begin(kb, 1); w.tx.uint(i.ms()); w.tx.uint(k); w.tx.uint(0); w.tx.end() }
+        i.held.keys.clear()
+        if i.held.mods != 0 { i.mods(mut w, 0) }
+    }
+}
