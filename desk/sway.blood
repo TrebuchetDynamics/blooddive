@@ -3,7 +3,7 @@ namespace blooddive_desk
 
 pub linear struct Sway { priv fd: std.os.Fd }
 
-pub fn Sway.connect(path: str) -> Sway needs { std.os.Libc, std.sys.Net } fails { blooddive.Refusal } { Sway { fd: dial(path, "Sway")? } }
+pub fn Sway.connect(path: str) -> Sway needs { std.os.Libc } fails { blooddive.Refusal } { Sway { fd: dial(path, "Sway")? } }
 
 pub fn Sway.close(move s: Sway) needs { std.sys.Net } {
     let Sway { fd } = move s

@@ -1,0 +1,30 @@
+# Status
+
+**Early prototype**, 2026-12-30. The see, click and verify path works end to end in sandboxes.
+
+## Tested
+
+On Ubuntu 24.04.5, kernel 7.0, Sway 1.9 with software rendering, x86_64:
+
+- 23 core tests and 16 end-to-end tests. The end-to-end client is Python, so protocol and pixels are
+  checked by code that shares nothing with BloodDive.
+- OpenCode 1.19.6 and 2.7.0 through `tests/opencode.py`: discovery, tool calls, the picture arriving
+  in the model's input, one real click, and the picture after it. The model was a script.
+- MCP versions 2025-06-18, 2025-11-25 and 2026-07-28.
+
+## Not tested
+
+- A real vision model using it.
+- Claude Code and Codex. `connect` prints their settings; only the format was checked.
+- Ubuntu 26.04 and Sway 1.11, ARM, a graphics card, or a physical screen.
+- `--desktop` on a person's real session. It was tested by posing a sandbox as one.
+- Sessions longer than a few seconds.
+
+## Known limits
+
+- Mirrored (`flipped`) outputs are left out: Sway's software renderer draws no windows on them, so
+  the geometry could not be checked.
+- Capture needs `zwlr_screencopy_manager_v1`. The newer `ext-image-copy-capture` is not used.
+- Restarting a sandbox ends its agent session.
+
+Next steps are in the [issues](https://github.com/TrebuchetDynamics/blooddive/issues).

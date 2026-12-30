@@ -13,6 +13,7 @@ priv const MARKER: (i32, i32, i32, i32) = (400, 100, 100, 100)
 @derive(std.Json)
 priv struct Line { event: str, x: i32 = 0, y: i32 = 0, code: u32 = 0, down: bool = false, count: u32 = 0 }
 
+@derive(Copy)
 priv struct Look { count: u32, held: bool, marker: u32 }
 
 priv struct View { compositor: u32, shm: u32, surface: u32, w: u32, h: u32, dir: str }

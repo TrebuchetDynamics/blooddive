@@ -29,6 +29,8 @@ priv fn doctor(a: LookArgs) -> u8 needs { std.sys.Host, std.os.Libc } fails { bl
         program("sway", "install sway to use sandboxes"),
         program("bwrap", "install bubblewrap to use sandboxes"),
     ]
+    let walls = blooddive_desk.namespaces_work()
+    checks.push(Finding { name: "user namespaces", ok: walls, detail: if walls { "bwrap can isolate programs" } else { "bwrap cannot create a sandbox here; see docs/SETUP.md" } })
     match try blooddive_desk.root_dir(true) {
         .Ok(r) => {
             checks.push(Finding { name: "private directory", ok: true, detail: r.clone() })

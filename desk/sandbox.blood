@@ -88,7 +88,9 @@ pub fn Sandbox.load(name: str) -> Sandbox needs { std.sys.Env, std.sys.Fs } fail
 
 pub fn Sandbox.list() -> Vec<Sandbox> needs { std.sys.Env, std.sys.Fs } fails { blooddive.Refusal } {
     let out: Vec<Sandbox> = []
-    let rows = std.sys.Fs.list(root_dir(false)?) catch { _ => return [] }
+    let root = root_dir(false)?
+    if !(std.sys.Fs.exists(root) catch { _ => false }) { return [] }
+    let rows = std.sys.Fs.list(root) catch { _ => fail blooddive.Refusal.new(.ResourceLimit, "cannot list $root") }
     for r in rows { match try Sandbox.load(r.name) { .Ok(s) => out.push(move s), .Err(_) => () } }
     out
 }
@@ -132,6 +134,17 @@ priv fn bwrap_args(p: SandboxPlan, run: str, conf: str, home: str) -> Vec<str> f
 
 priv fn check_share(d: str) fails { blooddive.Refusal } {
     if !d.starts_with("/") || d == "/" { fail blooddive.Refusal.new(.InvalidArgument, "share an absolute path other than /") }
+}
+
+/// Whether this system lets a normal user create the namespaces a sandbox needs. Ubuntu 24.04
+/// and later refuse unless an AppArmor profile allows `bwrap`.
+pub fn namespaces_work() -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("bwrap")
+    for x in ["--unshare-user", "--unshare-pid", "--unshare-net", "--ro-bind", "/", "/", "true"] { cmd.args.push(x.clone()) }
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    cmd.timeout_ns = 5_000 * MS
+    match try std.sys.Process.run_status(cmd) { .Ok(out) => out.status is .Code { code: 0 }, .Err(_) => false }
 }
 
 pub fn Sandbox.start(p: SandboxPlan) -> Sandbox
@@ -251,7 +264,12 @@ pub fn Sandbox.run(s: Sandbox, argv: [str])
     for a in argv { line.push(" '${a.replace("'", "'\\''")}'") }
     line.push("\n")
     let script = "$run/launch-${std.sys.Clock.now()}.sh"
-    std.sys.write_text(script, line) catch { _ => fail blooddive.Refusal.new(.ResourceLimit, "cannot write the launch script") }
+    // The sandbox can write here too. A new file never follows a link it may have planted.
+    try {
+        let f = std.sys.Fs.open(script, .CreateNew)?
+        defer std.sys.Fs.close_quiet(move f)
+        std.sys.Fs.write_all(f, line)?
+    } catch { _ => fail blooddive.Refusal.new(.ResourceLimit, "cannot write the launch script") }
     let deadline = std.sys.Clock.now() + 2_000 * MS
     let sway = Sway.connect("$run/sway.sock")?
     let got = try sway.ask(.RunCommand, "exec sh $script", deadline)

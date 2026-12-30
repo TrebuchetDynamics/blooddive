@@ -16,7 +16,7 @@ pub struct ObserveWire {
 @std.Json(deny_unknown_fields)
 pub struct StatusWire { pub request_id: Option<str> = .None }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 @std.Json(deny_unknown_fields)
 pub struct NoArgs {}
 

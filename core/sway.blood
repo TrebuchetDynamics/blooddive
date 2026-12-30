@@ -59,7 +59,7 @@ pub struct Window {
 @derive(Eq, Show)
 pub struct Snapshot { pub outputs: Vec<Output>, pub windows: Vec<Window> }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct ModeWire { width: i64 = 0, height: i64 = 0 }
 
 @derive(std.Json)

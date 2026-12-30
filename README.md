@@ -1,30 +1,74 @@
 # BloodDive
 
-**Native desktop control for AI agents. Written in Blood.**
+**Lets an AI agent see and use a Linux desktop, inside limits you set. Written in Blood.**
 
-> **Planning stage.** There is nothing to install yet. The commands and names below are the intended
-> interface, not working features.
+BloodDive is an MCP server for coding agents such as OpenCode, Claude Code and Codex. It gives them
+a disposable Sway desktop to look at, click and type in. It can also show them your own desktop,
+but it will never control that one.
 
-BloodDive is written in [Blood](https://github.com/anomalyco/blood). It is an independent project by
-Trebuchet Dynamics.
+> **Early prototype.** It works on Ubuntu 24.04 with Sway 1.9, which is the only system it has been
+> tested on. [What works and what does not](docs/STATUS.md).
 
-## Planned commands
+## Quick start
+
+You need `sway`, `bubblewrap` and Clang 16 or newer. The build downloads its own pinned Blood
+compiler into the checkout and changes nothing else.
 
 ```sh
-blooddive doctor
-blooddive mcp
-blooddive sandbox start
-blooddive connect opencode
+sudo apt install sway bubblewrap clang lld
+git clone https://github.com/TrebuchetDynamics/blooddive && cd blooddive
+scripts/bootstrap
+scripts/blood build --release app -o build/blooddive
+build/blooddive doctor
 ```
 
-## Names
+Start a desktop, put a program in it, and look:
 
-| Element | Name |
+```sh
+build/blooddive sandbox start
+build/blooddive sandbox run -- foot
+build/blooddive screenshot desk.png --sandbox main
+```
+
+Then print the settings for your agent and paste them in:
+
+```sh
+build/blooddive connect opencode --allow-input
+```
+
+[Setup for each agent](docs/SETUP.md), including a bug to know about in OpenCode 1.14.48.
+
+## What the agent gets
+
+| Tool | Does |
 | --- | --- |
-| Product and logo typography | BloodDive |
-| GitHub repository | `TrebuchetDynamics/blooddive` |
-| Executable | `blooddive` |
-| Blood package | `blooddive` |
-| MCP server | `blooddive` |
-| Environment variables | `BLOODDIVE_*` |
-| Configuration | `~/.config/blooddive/` |
+| `desktop_observe` | Takes a picture of an output or part of it, and lists the windows on it |
+| `desktop_act` | Up to 12 steps: move, click, drag, scroll, key, type, wait |
+| `session_status` | Says what this session may do, and what became of an action |
+| `session_stop` | Ends the session and lets go of every key and button |
+
+Every action names the picture it was planned on. If windows, focus or layout changed since, it is
+refused. A repeated request returns the first result and does nothing.
+
+## Who decides
+
+You do, when you start the server. No tool can add to it.
+
+| You run | The agent can |
+| --- | --- |
+| `blooddive mcp` | Ask for status only |
+| `blooddive mcp --desktop` | See your desktop |
+| `blooddive mcp --sandbox main` | See that sandbox |
+| `blooddive mcp --sandbox main --allow-input` | See and control that sandbox |
+
+`blooddive stop` ends every agent session at once, even if a server has frozen.
+[How that works, and what it does not protect](docs/SAFETY.md).
+
+## More
+
+[Architecture](docs/ARCHITECTURE.md) · [Benchmarks](docs/BENCHMARKS.md) ·
+[Compared with DeskDive](docs/PARITY.md) · [Notes on Blood](docs/BLOOD.md) ·
+[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+
+MIT licensed, by Trebuchet Dynamics. BloodDive is independent: it is not affiliated with DeskDive,
+OpenCode or anomalyco, and contains no DeskDive code.

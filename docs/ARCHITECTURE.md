@@ -1,0 +1,39 @@
+# Architecture
+
+```
+agent ── MCP over stdio ── app ── desk ── Sway in a bwrap sandbox
+                            │      │
+                            └─ core ┘   (rules; no access to anything)
+```
+
+| Package | Holds | May use |
+| --- | --- | --- |
+| `core` | Coordinates, session rules, request checks, Sway and Wayland message formats | Nothing: the compiler rejects any clock, file or socket |
+| `desk` | Sway IPC client, Wayland client, capture, virtual input, sandbox, emergency stop | Files, sockets, processes, a few libc functions |
+| `app` | Command line and MCP server | Everything |
+| `fixture` | The test window | Not shipped |
+
+## An action, step by step
+
+1. The main thread checks the arguments and queues one action. A second is refused as `busy`.
+2. The worker asks Sway for the windows and gives them to `Session.admit`, which decides.
+3. The request id is recorded **before** anything is sent, so no failure can make it run again.
+4. Before each step the worker checks for a stop and that the desktop still matches the picture.
+5. After each step it releases what is held and waits for the compositor to confirm.
+6. It takes a new picture and reports whether pixels changed.
+
+The main thread never touches the desktop, so it can always answer `session_stop`.
+
+## The emergency stop
+
+`stop.json` holds a count, and each server remembers the count it started with. A running action
+rereads the file between events, at most a few milliseconds apart. `blooddive stop` raises the count,
+then waits for the lock that a server holds while anything may be pressed. If the lock is not free
+within a second it kills that server; Sway then removes its virtual devices.
+
+## Coordinates
+
+An agent points at pixels of the picture it was given. `View` maps the centre of that pixel to an
+exact fraction of the output, in integers. Two facts about Sway 1.9 were found by test: it names
+rotations clockwise where Wayland counts anticlockwise, and it expects virtual pointer positions in
+the output's unrotated orientation.

@@ -1,7 +1,7 @@
 /// The command line. Help, errors and shell completions all come from these types.
 namespace blooddive_cli
 
-@derive(cli.Command)
+@derive(Copy, cli.Command)
 pub struct JsonFlag {
     @cli.Command(help: "Print one JSON document on stdout")
     json: bool = false,

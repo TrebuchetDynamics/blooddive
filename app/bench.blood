@@ -14,7 +14,7 @@ priv fn timing(name: str, move ns: Vec<u64>) -> Timing {
 priv fn percentile(sorted: [u64], q: u64) -> f64 { sorted[std.num.min(sorted.len() - 1, sorted.len() * q / 100)].to_f64() / 1_000_000.0 }
 
 @derive(std.Json)
-pub struct BenchReport { pub version: str, pub output: SizeWire, pub timings: Vec<Timing> }
+pub struct BenchReport { pub version: str, pub output: SizeWire, pub encoded_bytes: u64, pub timings: Vec<Timing> }
 
 priv fn bench(a: BenchArgs)
     needs { blooddive_desk.FdSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Stdio } fails { blooddive.Refusal } {
@@ -31,6 +31,8 @@ priv fn measure(mut d: blooddive_desk.Desk, samples: u64) -> BenchReport
     let all: Vec<Vec<u64>> = []
     for _ in names { all.push([]) }
     let size = SizeWire { width: 0, height: 0 }
+    // Reported, so the compiler cannot drop work whose result is unused.
+    let bytes: u64 = 0
     for i in 0..samples + WARM_UP {
         let t0 = std.sys.Clock.now()
         let s = d.snapshot()?
@@ -43,9 +45,9 @@ priv fn measure(mut d: blooddive_desk.Desk, samples: u64) -> BenchReport
         let t3 = std.sys.Clock.now()
         let png = encode_image(small, false, 0)?
         let t4 = std.sys.Clock.now()
-        let _ = encode_image(small, true, 85)?
+        bytes += encode_image(small, true, 85)?.len()
         let t5 = std.sys.Clock.now()
-        let _ = std.enc.base64_str(png, .Standard)
+        bytes += std.enc.base64_str(png, .Standard).len()
         let t6 = std.sys.Clock.now()
         if i < WARM_UP { continue }
         let marks = [t0, t1, t2, t3, t4, t5, t6]
@@ -53,5 +55,5 @@ priv fn measure(mut d: blooddive_desk.Desk, samples: u64) -> BenchReport
     }
     let out: Vec<Timing> = []
     for k in 0..names.len() { out.push(timing(names[k], all[k].clone())) }
-    BenchReport { version: VERSION, output: size, timings: out }
+    BenchReport { version: VERSION, output: size, encoded_bytes: bytes, timings: out }
 }

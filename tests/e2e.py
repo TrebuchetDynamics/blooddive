@@ -205,6 +205,12 @@ def authority():
             assert c.call("desktop_observe").data["code"] == "permission_denied"
             assert c.call("desktop_act", request_id="a", observation_id=1, steps=[click()]).data["code"] == "permission_denied"
             assert c.call("session_status").data["mode"] == "none"
+        # Pose as a person's own desktop: visible when granted, never controllable.
+        with Client("--desktop", env={**ENV, "SWAYSOCK": str(box.dir / "run/sway.sock"), "WAYLAND_DISPLAY": str(box.dir / "run/wayland-1")}) as c:
+            seen = c.observe()
+            assert seen.picture().at(*PATCH) == app.marker and not seen.data["can_act"]
+            assert c.act(seen, click()).data["code"] == "permission_denied"
+        assert app.events("button") == []
         for args in (["--allow-input"], ["--desktop", "--allow-input"]):
             done = cli("mcp", *args, ok=False)
             assert done.returncode != 0 and "never controls" in done.stderr and not done.stdout, done
@@ -371,6 +377,14 @@ def sandbox_walls():
         assert home.split() in ([], [allowed]), home
         assert "X0" not in run and beside.split() == ["run"], (run, beside)
         assert host.strip() == "sandbox"
+        # Deleting the sandbox must not follow a link it planted.
+        with tempfile.TemporaryDirectory() as d:
+            keep = pathlib.Path(d) / "keep"
+            keep.write_text("mine")
+            cli("sandbox", "run", "--name", box.name, "--", "ln", "-s", d, str(box.dir / "run/link"))
+            until(lambda: (box.dir / "run/link").is_symlink(), "the link")
+            cli("sandbox", "stop", "--name", box.name)
+            assert keep.read_text() == "mine" and not box.dir.exists()
 
 
 @test
