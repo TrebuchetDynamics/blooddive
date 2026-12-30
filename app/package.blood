@@ -1,0 +1,14 @@
+/// `blooddive_cli`: the `blooddive` executable and its MCP server.
+Package {
+    name: "blooddive_cli"
+    version: "0.1.0"
+    entry: "blooddive_cli.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "blooddive" }
+        Dep { name: "blooddive_desk", caps: [.Clock, .Env, .Fs, .Net, .Process], allow_ffi: true }
+        Dep { name: "mcp", source: .Blood }
+        Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }
+        Dep { name: "image", source: .Blood }
+    ]
+}

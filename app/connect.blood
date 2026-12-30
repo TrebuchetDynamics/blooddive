@@ -1,0 +1,18 @@
+/// Settings to paste into an agent. BloodDive never edits them itself.
+namespace blooddive_cli
+
+priv fn connect_text(a: ConnectArgs) -> str needs { std.sys.Process } fails { blooddive.Refusal } {
+    blooddive_desk.check_name(a.sandbox)?
+    let me = std.sys.Process.self_path() catch { _ => fail blooddive.Refusal.new(.UnsupportedCapability, "cannot find my own path") }
+    let argv: Vec<str> = [me, "mcp", "--sandbox", a.sandbox.clone()]
+    if a.allow_input { argv.push("--allow-input") }
+    let command = std.json.encode(argv)
+    match a.agent {
+        // OpenCode 1 lists servers directly under `mcp`; OpenCode 2 nests them under `servers`.
+        "opencode" => "{\"mcp\":{\"blooddive\":{\"type\":\"local\",\"command\":$command,\"enabled\":true}}}",
+        "opencode-v2" => "{\"mcp\":{\"servers\":{\"blooddive\":{\"type\":\"local\",\"command\":$command,\"pool\":false,\"codemode\":false,\"disabled\":false}}}}",
+        "claude" => "{\"mcpServers\":{\"blooddive\":{\"command\":${std.json.encode(argv[0])},\"args\":${std.json.encode(argv.slice(1, argv.len()))}}}}",
+        "codex" => "[mcp_servers.blooddive]\ncommand = ${std.json.encode(argv[0])}\nargs = ${std.json.encode(argv.slice(1, argv.len()))}",
+        _ => fail blooddive.Refusal.new(.InvalidArgument, "the agent must be opencode, opencode-v2, claude or codex"),
+    }
+}

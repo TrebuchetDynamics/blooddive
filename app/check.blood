@@ -1,0 +1,78 @@
+/// `doctor` and `self-check`.
+namespace blooddive_cli
+
+@derive(std.Json)
+pub struct Finding { pub name: str, pub ok: bool, pub detail: str }
+
+@derive(std.Json)
+pub struct Report { pub version: str, pub ok: bool, pub checks: Vec<Finding> }
+
+priv fn print_report(checks: Vec<Finding>, required: u64, json: bool) -> u8 needs { std.sys.Stdio } fails { blooddive.Refusal } {
+    let ok = true
+    for i in 0..required { if !checks[i].ok { ok = false } }
+    if json { say(std.json.encode(Report { version: VERSION, ok, checks: checks.clone() }))? } else {
+        for c in checks { say("${if c.ok { "ok  " } else { "no  " }} ${c.name}: ${c.detail}")? }
+    }
+    if ok { 0 } else { 1 }
+}
+
+priv fn program(name: str, why: str) -> Finding needs { std.sys.Env, std.sys.Fs } {
+    for d in (std.sys.Env.var("PATH") ?? "/usr/bin:/bin").split(":") {
+        if !d.is_empty() && (std.sys.Fs.exists("$d/$name") catch { _ => false }) { return Finding { name: name.clone(), ok: true, detail: "$d/$name" } }
+    }
+    Finding { name: name.clone(), ok: false, detail: "not found; $why" }
+}
+
+/// What this computer supports. Connects to the compositor but captures nothing and sends no input.
+priv fn doctor(a: LookArgs) -> u8 needs { std.sys.Host, std.os.Libc } fails { blooddive.Refusal } {
+    let checks: Vec<Finding> = [
+        program("sway", "install sway to use sandboxes"),
+        program("bwrap", "install bubblewrap to use sandboxes"),
+    ]
+    match try blooddive_desk.root_dir(true) {
+        .Ok(r) => {
+            checks.push(Finding { name: "private directory", ok: true, detail: r.clone() })
+            let latch = blooddive_desk.StopState.read(r)
+            checks.push(Finding { name: "agent sessions", ok: !latch.stopped, detail: if latch.stopped { "stopped; allow them with: blooddive resume" } else { "allowed" } })
+        }
+        .Err(e) => checks.push(Finding { name: "private directory", ok: false, detail: e.message.clone() }),
+    }
+    let required = checks.len()
+    let where_ = match a.sandbox { .Some(n) => "sandbox $n", .None => "this desktop" }
+    match move try { blooddive_desk.Desk.open(target_of(a.sandbox)?)? } {
+        .Err(e) => checks.push(Finding { name: where_, ok: false, detail: e.message.clone() }),
+        .Ok(d) => {
+            checks.push(Finding { name: where_, ok: true, detail: "Sway and Wayland answer" })
+            for want in [
+                ("zwlr_screencopy_manager_v1", "capture"), ("ext_image_copy_capture_manager_v1", "newer capture; not used yet"),
+                ("zwlr_virtual_pointer_manager_v1", "pointer; used only in sandboxes"), ("zwp_virtual_keyboard_manager_v1", "keyboard; used only in sandboxes"),
+                ("zwlr_layer_shell_v1", "overlays; not used yet"),
+            ] {
+                let (interface, use) = want
+                let version: u32 = 0
+                for g in d.globals() { if g.interface == interface { version = g.version } }
+                checks.push(Finding { name: interface.clone(), ok: version > 0, detail: if version > 0 { "version $version, $use" } else { "not offered, $use" } })
+            }
+            blooddive_desk.Desk.close(move d)
+        }
+    }
+    print_report(checks, required, a.json)?
+}
+
+/// Exercises this build's own logic. No desktop, network or saved file is involved.
+priv fn self_check(json: bool) -> u8 needs { std.sys.Stdio } fails { blooddive.Refusal } {
+    let checks: Vec<Finding> = []
+    let img = image.Image { w: 64, h: 48, pixels: Vec.filled(64 * 48 * 4, 255) }
+    for i in 0..64u64 * 48 { img.pixels[i * 4] = (i % 251).to_u8(); img.pixels[i * 4 + 1] = (i / 64 * 5).to_u8() }
+    let same = try {
+        let back = image.decode(encode_image(img, false, 0)?, image.Caps {})?
+        back.w == img.w && back.h == img.h && back.pixels == img.pixels
+    } catch { _ => false }
+    checks.push(Finding { name: "PNG", ok: same, detail: "encode then decode gives the same pixels" })
+    let refused = blooddive.Session.new(.Observe)
+    let req = blooddive.ActRequest { request_id: "self-check", observation_id: 1, steps: [.Wait { ms: 1 }], return_observation: false }
+    let denied = match try refused.admit(req, 0, blooddive.Snapshot { outputs: [], windows: [] }) { .Err(e) => e.code is .PermissionDenied, .Ok(_) => false }
+    checks.push(Finding { name: "policy", ok: denied, detail: "a session without a grant refuses input" })
+    checks.push(Finding { name: "tools", ok: (try catalog()).is_ok(), detail: "the MCP tool descriptions are valid" })
+    print_report(checks, checks.len(), json)?
+}

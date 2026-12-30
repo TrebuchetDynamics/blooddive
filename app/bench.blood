@@ -1,0 +1,57 @@
+/// `bench`: what each part of an observation costs, on the desktop of a sandbox.
+namespace blooddive_cli
+
+priv const WARM_UP: u64 = 5
+
+@derive(std.Json)
+pub struct Timing { pub name: str, pub samples: u64, pub p50_ms: f64, pub p95_ms: f64, pub max_ms: f64 }
+
+priv fn timing(name: str, move ns: Vec<u64>) -> Timing {
+    ns.sort()
+    Timing { name: name.clone(), samples: ns.len(), p50_ms: percentile(ns, 50), p95_ms: percentile(ns, 95), max_ms: percentile(ns, 100) }
+}
+
+priv fn percentile(sorted: [u64], q: u64) -> f64 { sorted[std.num.min(sorted.len() - 1, sorted.len() * q / 100)].to_f64() / 1_000_000.0 }
+
+@derive(std.Json)
+pub struct BenchReport { pub version: str, pub output: SizeWire, pub timings: Vec<Timing> }
+
+priv fn bench(a: BenchArgs)
+    needs { blooddive_desk.FdSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Stdio } fails { blooddive.Refusal } {
+    if a.samples == 0 || a.samples > 10_000 { fail blooddive.Refusal.new(.InvalidArgument, "take 1 to 10000 samples") }
+    let d = blooddive_desk.Desk.open(target_of(.Some(a.sandbox.clone()))?)?
+    let done = try measure(mut d, a.samples)
+    blooddive_desk.Desk.close(move d)
+    say(std.json.encode(done?))?
+}
+
+priv fn measure(mut d: blooddive_desk.Desk, samples: u64) -> BenchReport
+    needs { blooddive_desk.FdSys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } fails { blooddive.Refusal } {
+    let names = ["sway snapshot", "capture", "scale to 1280", "png encode", "jpeg encode", "base64 of png"]
+    let all: Vec<Vec<u64>> = []
+    for _ in names { all.push([]) }
+    let size = SizeWire { width: 0, height: 0 }
+    for i in 0..samples + WARM_UP {
+        let t0 = std.sys.Clock.now()
+        let s = d.snapshot()?
+        let t1 = std.sys.Clock.now()
+        let o = choose_output(s, .None)?
+        let img = d.capture(o, false)?
+        let t2 = std.sys.Clock.now()
+        size = SizeWire { width: img.w, height: img.h }
+        let small = deliver(move img, blooddive.View.fit(o.raster, .None, DEFAULT_SIDE, DEFAULT_SIDE)?)?
+        let t3 = std.sys.Clock.now()
+        let png = encode_image(small, false, 0)?
+        let t4 = std.sys.Clock.now()
+        let _ = encode_image(small, true, 85)?
+        let t5 = std.sys.Clock.now()
+        let _ = std.enc.base64_str(png, .Standard)
+        let t6 = std.sys.Clock.now()
+        if i < WARM_UP { continue }
+        let marks = [t0, t1, t2, t3, t4, t5, t6]
+        for k in 0..names.len() { all[k].push(marks[k + 1] - marks[k]) }
+    }
+    let out: Vec<Timing> = []
+    for k in 0..names.len() { out.push(timing(names[k], all[k].clone())) }
+    BenchReport { version: VERSION, output: size, timings: out }
+}
