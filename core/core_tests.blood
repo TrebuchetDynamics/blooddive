@@ -24,11 +24,14 @@ test "every pixel of a scaled crop lands inside the crop" {
     }
 }
 
-test "the largest raster does not overflow" {
-    let side = Raster { w: MAX_SIDE, h: MAX_SIDE }
-    let v = View.fit(side, .None, 4096, 4096)?
-    let .Some(at) = v.locate(ImagePoint { x: 4095, y: 4095 }) else { fail Refusal.new(.InvalidArgument, "inside") }
-    assert at.pixel(side) == (16_382, 16_382)
+test "the largest rasters do not overflow" {
+    assert !Raster { w: MAX_SIDE, h: MAX_SIDE }.is_valid()
+    for side in [Raster { w: MAX_SIDE, h: 4_096 }, Raster { w: 4_096, h: MAX_SIDE }, Raster { w: 8_192, h: 8_192 }] {
+        let v = View.fit(side, .None, 4096, 4096)?
+        let .Some(at) = v.locate(ImagePoint { x: v.image.w - 1, y: v.image.h - 1 }) else { fail Refusal.new(.InvalidArgument, "inside") }
+        let k = side.w / v.image.w
+        assert at.pixel(side) == (side.w - k / 2, side.h - k / 2)
+    }
 }
 
 test "impossible regions are refused" {
@@ -254,4 +257,14 @@ test "a pointer position lands on the buffer pixel the picture came from" {
         }
     }
     assert Turn.from_sway("flipped") is .None
+}
+
+test "absurd numbers and crowds from Sway are refused, not calculated with" {
+    let window = "{\"id\":1,\"type\":\"con\",\"pid\":1,\"rect\":{\"width\":9000000000000000000}}"
+    assert (try parse_tree("{\"id\":0,\"nodes\":[$window]}")) is .Err(Refusal { code: .DesktopLost, .. })
+    let crowd = ""
+    for i in 0..MAX_WINDOWS + 1 { crowd.push("${if i > 0 { "," } else { "" }}{\"id\":$i,\"type\":\"con\",\"pid\":1}") }
+    assert (try parse_tree("{\"id\":0,\"nodes\":[$crowd]}")) is .Err(Refusal { code: .DesktopLost, .. })
+    let far = "[{\"name\":\"A\",\"active\":true,\"rect\":{\"x\":-9000000000000000000},\"current_mode\":{\"width\":10,\"height\":10}}]"
+    assert (try parse_outputs(far)) is .Err(Refusal { code: .DesktopLost, .. })
 }

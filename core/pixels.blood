@@ -19,7 +19,7 @@ pub struct FrameLayout { pub size: Raster, pub stride: u32, pub order: PixelOrde
 
 /// Bytes the frame needs, or a refusal when the numbers do not describe a frame.
 pub fn FrameLayout.byte_len(l: FrameLayout) -> u64 fails { Refusal } {
-    if !l.size.is_valid() || l.stride.to_u64() < l.size.w.to_u64() * 4 || l.stride.to_u64() > MAX_SIDE.to_u64() * 8 {
+    if !l.size.is_valid() || l.stride.to_u64() < l.size.w.to_u64() * 4 || l.stride.to_u64() > l.size.w.to_u64() * 4 + 4_096 {
         fail Refusal.new(.CaptureFailed, "the compositor described an impossible frame")
     }
     l.stride.to_u64() * l.size.h.to_u64()

@@ -8,6 +8,8 @@ namespace blooddive
 
 /// `MAX_SIDE` bounds every raster side, which keeps all products below in 64 bits.
 pub const MAX_SIDE: u32 = 16_384
+/// Twice an 8K screen; one picture then takes at most 256 MB while it is copied.
+pub const MAX_PIXELS: u64 = 67_108_864
 
 @derive(Copy, Eq, Show)
 pub struct Raster { pub w: u32, pub h: u32 }
@@ -30,7 +32,7 @@ pub struct OutputPoint { pub x: u32, pub y: u32, pub x_extent: u32, pub y_extent
 @derive(Copy, Eq, Show)
 pub struct View { pub source: Raster, pub crop: Area, pub image: Raster }
 
-pub fn Raster.is_valid(r: Raster) -> bool { r.w > 0 && r.h > 0 && r.w <= MAX_SIDE && r.h <= MAX_SIDE }
+pub fn Raster.is_valid(r: Raster) -> bool { r.w > 0 && r.h > 0 && r.w <= MAX_SIDE && r.h <= MAX_SIDE && r.w.to_u64() * r.h.to_u64() <= MAX_PIXELS }
 
 pub fn Area.fits(a: Area, r: Raster) -> bool {
     a.w > 0 && a.h > 0 && a.x < r.w && a.y < r.h && a.w <= r.w - a.x && a.h <= r.h - a.y

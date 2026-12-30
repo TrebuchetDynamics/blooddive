@@ -20,8 +20,9 @@ blooddive sandbox run --name main -- ~/git/my-app/build/my-app
 blooddive sandbox stop --name main
 ```
 
-A sandbox sees the system read-only, has an empty home, and has no network unless you add
-`--network`. `--share` shows it a directory read-only; `--share-rw` lets it write there.
+A sandbox sees the system read-only, has an empty home, and has no network. To test a local server,
+run the server inside the sandbox too. `--share` shows it a directory read-only; `--share-rw` lets it
+write there. What programs print goes to `~/programs.log` inside the sandbox.
 `--scale`, `--transform` and `--outputs` imitate other screens.
 
 ## Connect an agent

@@ -1,22 +1,28 @@
 /// Disposable Sway desktops.
 ///
-/// A sandbox is a headless Sway inside `bwrap`, in its own PID, IPC, user and (unless asked
-/// otherwise) network namespaces. It sees the system read-only, an empty home, and nothing of
-/// the person's desktop: no host runtime directory, D-Bus, display or environment. Ending its
-/// first process ends every process in it, because the kernel does that for PID namespaces.
+/// A sandbox is a headless Sway inside `bwrap`, in its own PID, IPC, user and network namespaces.
+/// It sees the system read-only, an empty home, and nothing of the person's desktop: no host
+/// runtime directory, D-Bus, display or environment. It has no network, because sharing the host's
+/// would also share X11's and D-Bus's abstract sockets. Ending its first process ends every process
+/// in it, because the kernel does that for PID namespaces.
 ///
 /// BloodDive's own record sits beside the directory the sandbox can write, never inside it, so
 /// a sandboxed program cannot redirect BloodDive to another desktop.
 namespace blooddive_desk
 
+/// The home inside a sandbox. It is in memory and gone afterwards.
+priv const AGENT_HOME: str = "/home/agent"
+/// The most each in-memory directory of a sandbox may hold.
+priv const TMPFS_BYTES: u64 = 1_073_741_824
+
 pub struct SandboxPlan {
     pub name: str, pub width: u32 = 1280, pub height: u32 = 720, pub scale: str = "1", pub transform: str = "normal",
-    pub outputs: u64 = 1, pub network: bool = false, pub share: Vec<str> = [], pub share_rw: Vec<str> = [],
+    pub outputs: u64 = 1, pub share: Vec<str> = [], pub share_rw: Vec<str> = [],
 }
 
 /// What is written to `state.json`. `init_start` guards against a reused process id.
 @derive(std.Json, Show, Eq)
-pub struct Sandbox { pub name: str, pub init_pid: u32, pub init_start: u64, pub network: bool, pub shared: Vec<str> }
+pub struct Sandbox { pub name: str, pub init_pid: u32, pub init_start: u64, pub shared: Vec<str> }
 
 /// Letters, digits and hyphens. Names become path parts.
 pub fn check_name(name: str) fails { blooddive.Refusal } {
@@ -111,23 +117,23 @@ priv fn sway_config(p: SandboxPlan) -> str {
 
 priv fn bwrap_args(p: SandboxPlan, run: str, conf: str, home: str) -> Vec<str> fails { blooddive.Refusal } {
     let a: Vec<str> = []
-    for x in ["--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--hostname", "sandbox", "--unshare-cgroup-try", "--new-session", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"] { a.push(x.clone()) }
-    if !p.network { a.push("--unshare-net") }
-    for d in ["/tmp", "/run", "/home", "/mnt", "/media", "/root", home.clone()] { a.push("--tmpfs"); a.push(d.clone()) }
+    for x in ["--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-net", "--unshare-uts", "--hostname", "sandbox", "--unshare-cgroup-try", "--new-session", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"] { a.push(x.clone()) }
+    for d in ["/tmp", "/run", "/home", "/mnt", "/media", "/root", home.clone()] { a.push("--size"); a.push("$TMPFS_BYTES"); a.push("--tmpfs"); a.push(d.clone()) }
+    a.push("--dir"); a.push(AGENT_HOME.clone())
     for d in p.share { check_share(d)?; a.push("--ro-bind"); a.push(d.clone()); a.push(d.clone()) }
     for d in p.share_rw { check_share(d)?; a.push("--bind"); a.push(d.clone()); a.push(d.clone()) }
     a.push("--bind"); a.push(run.clone()); a.push(run.clone())
     a.push("--ro-bind"); a.push(conf.clone()); a.push("/run/blooddive.conf")
     a.push("--clearenv")
     let vars: Vec<(str, str)> = [
-        ("PATH", "/usr/local/bin:/usr/bin:/bin"), ("LANG", "C.UTF-8"), ("HOME", "$run/home"), ("XDG_RUNTIME_DIR", run.clone()),
+        ("PATH", "/usr/local/bin:/usr/bin:/bin"), ("LANG", "C.UTF-8"), ("HOME", AGENT_HOME), ("XDG_RUNTIME_DIR", run.clone()),
         ("XDG_SESSION_TYPE", "wayland"), ("XDG_CURRENT_DESKTOP", "sway"), ("SWAYSOCK", "$run/sway.sock"),
         ("WLR_BACKENDS", "headless"), ("WLR_HEADLESS_OUTPUTS", "${p.outputs}"), ("WLR_LIBINPUT_NO_DEVICES", "1"),
         ("WLR_RENDERER", "pixman"), ("LIBGL_ALWAYS_SOFTWARE", "1"), ("GDK_BACKEND", "wayland"), ("QT_QPA_PLATFORM", "wayland"),
         ("MOZ_ENABLE_WAYLAND", "1"),
     ]
     for v in vars { a.push("--setenv"); a.push(v.0.clone()); a.push(v.1.clone()) }
-    a.push("--chdir"); a.push("$run/home")
+    a.push("--chdir"); a.push(AGENT_HOME.clone())
     for x in ["sway", "-c", "/run/blooddive.conf"] { a.push(x.clone()) }
     a
 }
@@ -178,7 +184,6 @@ priv fn launch(p: SandboxPlan, dir: str) -> Sandbox
     for d in p.share_rw { shared.push("$d (writable)") }
     try {
         std.sys.Fs.create_dir_mode(run, 0o700)?
-        std.sys.Fs.create_dir_mode("$run/home", 0o700)?
         std.sys.write_text(conf, sway_config(p))?
     } catch { _ => fail blooddive.Refusal.new(.ResourceLimit, "cannot prepare $dir") }
     let cmd = std.sys.command("bwrap")
@@ -198,7 +203,7 @@ priv fn launch(p: SandboxPlan, dir: str) -> Sandbox
     loop {
         if first_child(outer) is .Some(pid) {
             if proc_stat(pid) is .Some(st) {
-                let s = Sandbox { name: p.name.clone(), init_pid: pid, init_start: st.1, network: p.network, shared: shared.clone() }
+                let s = Sandbox { name: p.name.clone(), init_pid: pid, init_start: st.1, shared: shared.clone() }
                 if answers(s, run) {
                     std.sys.Fs.write_atomic("$dir/state.json", std.bytes.of_str(std.json.encode(s))) catch { _ => { s.kill(); fail blooddive.Refusal.new(.ResourceLimit, "cannot record the sandbox") } }
                     return s
@@ -251,6 +256,14 @@ pub fn Sandbox.stop(name: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, s
             std.time.sleep(std.time.millis(5))
         }
     }
+    if (try std.sys.Fs.remove_tree(dir)) is .Ok(_) { return }
+    // A program may have locked a directory. Nothing runs in there now; `chmod -R` follows no links.
+    let unlock = std.sys.command("chmod")
+    for x in ["-R", "u+rwX", "--", dir.clone()] { unlock.args.push(x.clone()) }
+    unlock.stdout = .Null
+    unlock.stderr = .Null
+    unlock.timeout_ns = 10_000 * MS
+    let _ = try std.sys.Process.run_status(unlock)
     std.sys.Fs.remove_tree(dir) catch { _ => fail blooddive.Refusal.new(.ResourceLimit, "cannot remove $dir") }
 }
 
@@ -262,7 +275,8 @@ pub fn Sandbox.run(s: Sandbox, argv: [str])
     let run = "${Sandbox.dir(s.name)?}/run"
     let line = "#!/bin/sh\nexec"
     for a in argv { line.push(" '${a.replace("'", "'\\''")}'") }
-    line.push("\n")
+    // Kept inside the sandbox, where space is limited.
+    line.push(" >>\"$$HOME/programs.log\" 2>&1\n")
     let script = "$run/launch-${std.sys.Clock.now()}.sh"
     // The sandbox can write here too. A new file never follows a link it may have planted.
     try {
@@ -272,7 +286,12 @@ pub fn Sandbox.run(s: Sandbox, argv: [str])
     } catch { _ => fail blooddive.Refusal.new(.ResourceLimit, "cannot write the launch script") }
     let deadline = std.sys.Clock.now() + 2_000 * MS
     let sway = Sway.connect("$run/sway.sock")?
-    let got = try sway.ask(.RunCommand, "exec sh $script", deadline)
+    // The sandbox can swap its socket for a link to the person's own Sway. Ask the kernel who
+    // answers before sending a command. Then the script, too, can only run inside the sandbox.
+    let got = try {
+        check_peer(s.target()?, sway.peer()?)?
+        sway.ask(.RunCommand, "exec sh $script", deadline)?
+    }
     Sway.close(move sway)
     if !got?.contains("\"success\": true") { fail blooddive.Refusal.new(.DispatchFailed, "Sway refused to start the program") }
 }

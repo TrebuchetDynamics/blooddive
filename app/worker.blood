@@ -105,6 +105,7 @@ priv fn observe(mut d: blooddive_desk.Desk, ask: ObserveWire, control: bool, hal
         let img = deliver(move full, view)?
         let jpeg = ask.format == "jpeg"
         let data = std.enc.base64_str(encode_image(img, jpeg, ask.quality)?, std.enc.Base64.Standard)
+        halt.sync()
         let now = std.sys.Clock.now()
         let context = after.context(output.name)
         let id = std.sync.Shared.with_mutex(halt.session, { mut s => s.observed(output.name, view, context, now)? })

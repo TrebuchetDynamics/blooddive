@@ -85,8 +85,9 @@ pub fn Desk.perform(mut d: Desk, step: blooddive.Step, o: blooddive.Observation,
     d.input.release(mut d.wl)
     // The roundtrip proves the compositor processed the step and the release.
     let settled = try { let _ = d.wl.roundtrip(deadline)? }
-    done?
+    // An unconfirmed release matters more than why the step ended.
     settled?
+    done?
 }
 
 /// Lets go of anything still held.

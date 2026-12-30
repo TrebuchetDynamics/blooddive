@@ -3,7 +3,7 @@
 
 Usage: tests/e2e.py [NAME ...]
 """
-import concurrent.futures, json, os, signal, subprocess, sys, tempfile, time
+import concurrent.futures, errno, json, os, signal, socket, subprocess, sys, tempfile, time
 from kit import *
 
 TESTS = []
@@ -334,7 +334,8 @@ def compositor_dies():
             os.kill(box.init, signal.SIGKILL)
             t0 = time.monotonic()
             got = c.act(seen, click())
-            assert got.bad and got.data["code"] in ("desktop_lost", "no_desktop"), got.data
+            # Refused, or, if it began before the kill took effect, reported as unknown.
+            assert got.bad and (got.data.get("code") in ("desktop_lost", "no_desktop") or got.data["receipt"]["outcome"] == "uncertain"), got.data
             assert c.call("desktop_observe").bad and time.monotonic() - t0 < 5
             assert c.close() == 0
         again = cli("sandbox", "start", "--name", box.name, ok=False)
@@ -385,6 +386,77 @@ def sandbox_walls():
             until(lambda: (box.dir / "run/link").is_symlink(), "the link")
             cli("sandbox", "stop", "--name", box.name)
             assert keep.read_text() == "mine" and not box.dir.exists()
+
+
+@test
+def hostile_compositor():
+    """A program in the sandbox that takes over its sockets gets refusals, not a hang or a crash."""
+    for trick, codes in {"globals": ["desktop_lost"], "events": ["desktop_lost", "deadline_exceeded"], "silence": ["deadline_exceeded"], "huge": ["desktop_lost"], "many": ["desktop_lost"], "junk": ["desktop_lost"]}.items():
+        with Sandbox("--share", str(ROOT / "tests")) as box:
+            cli("sandbox", "run", "--name", box.name, "--", "/usr/bin/python3", str(ROOT / "tests/evil.py"), trick)
+            until((box.dir / "run/ready").exists, trick)
+            with box.client("--allow-input") as c:
+                t0 = time.monotonic()
+                got = c.call("desktop_observe")
+                took = time.monotonic() - t0
+                assert got.bad and got.data["code"] in codes and took < 5, (trick, got.data, took)
+                peak = int(next(l for l in open(f"/proc/{c.p.pid}/status") if l.startswith("VmHWM")).split()[1])
+                assert peak < 300_000, f"{trick}: {peak} KB"
+                assert c.close(5) == 0
+
+
+@test
+def swapped_socket():
+    """A sandbox that points its sockets at another desktop reaches neither it nor its programs."""
+    with Sandbox() as box, Sandbox() as other:
+        app, run, proof = other.fixture(), box.dir / "run", other.dir / "run/proof"
+        for name in ("wayland-1", "sway.sock"):
+            cli("sandbox", "run", "--name", box.name, "--", "ln", "-sf", str(other.dir / "run" / name), str(run / name))
+            until((run / name).is_symlink, "the link")
+            with box.client("--allow-input") as c:
+                assert c.call("desktop_observe").data["code"] == "desktop_lost"
+        done = cli("sandbox", "run", "--name", box.name, "--", "touch", str(proof), ok=False)
+        assert done.returncode == 1 and "[desktop_lost]" in done.stderr, done
+        time.sleep(0.3)
+        assert not proof.exists() and app.events("button") == []
+
+
+@test
+def no_host_network():
+    """Not even abstract sockets, which X11 and D-Bus use and no file permission guards."""
+    with socket.socket(socket.AF_UNIX) as host, Sandbox() as box:
+        name = f"\0bd-test-{box.name}"
+        host.bind(name)
+        host.listen(1)
+        with socket.socket(socket.AF_UNIX) as probe:
+            probe.connect(name)  # Reachable from out here.
+        out = box.dir / "run/net"
+        code = f"import socket, os; s = socket.socket(socket.AF_UNIX); r = s.connect_ex({name!r}); open({str(out)!r} + '.t', 'w').write(str(r)); os.rename({str(out)!r} + '.t', {str(out)!r})"
+        cli("sandbox", "run", "--name", box.name, "--", "/usr/bin/python3", "-c", code)
+        until(out.exists, "the probe")
+        assert int(out.read_text()) == errno.ECONNREFUSED, out.read_text()
+
+
+@test
+def new_output():
+    """An output plugged in during a session can be observed without starting over."""
+    with Sandbox() as box, box.client() as c:
+        c.observe()
+        subprocess.run(["swaymsg", "create_output"], env={**ENV, "SWAYSOCK": str(box.dir / "run/sway.sock")}, stdout=subprocess.DEVNULL, check=True)
+        until(lambda: c.observe().data["other_outputs"], "the new output")
+        seen = c.observe()
+        assert c.observe(output=seen.data["other_outputs"][0]).data["output"]["name"] != seen.data["output"]["name"]
+
+
+@test
+def stubborn_files():
+    """A locked directory cannot keep a sandbox from being removed."""
+    with Sandbox() as box:
+        run = box.dir / "run"
+        cli("sandbox", "run", "--name", box.name, "--", "sh", "-c", f"mkdir -p {run}/a/b && chmod 0 {run}/a && touch {run}/done")
+        until((run / "done").exists, "the locked directory")
+        cli("sandbox", "stop", "--name", box.name)
+        assert not box.dir.exists()
 
 
 @test

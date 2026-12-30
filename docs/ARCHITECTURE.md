@@ -22,6 +22,9 @@ agent ── MCP over stdio ── app ── desk ── Sway in a bwrap sandbo
 5. After each step it releases what is held and waits for the compositor to confirm.
 6. It takes a new picture and reports whether pixels changed.
 
+Whatever a sandbox sends is treated as hostile: counts, sizes and coordinates are checked before use,
+and every wait has a deadline.
+
 The main thread never touches the desktop, so it can always answer `session_stop`.
 
 ## The emergency stop

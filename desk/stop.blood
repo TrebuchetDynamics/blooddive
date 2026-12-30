@@ -63,20 +63,17 @@ pub fn stop_all(root: str, patience_ms: u64) -> Vec<(str, StopResult)>
     let out: Vec<(str, StopResult)> = []
     // Directories, not records: a damaged record must not hide a running action.
     let rows = std.sys.Fs.list(root) catch { _ => fail blooddive.Refusal.new(.ResourceLimit, "cannot list $root") }
-    for s in rows {
-        if (try check_name(s.name)) is .Err(_) { continue }
-        let dir = "$root/${s.name}"
-        let result: StopResult = .Released
-        if !wait_unlocked("$dir/acting.lock", patience_ms) {
-            // The lock is held, so the process that wrote this id is still alive.
-            try { std.sys.Process.kill(std.num.parse_u64(std.sys.Fs.read_text("$dir/owner.pid")?.trim())?, 9)? } catch {
-                _ => fail blooddive.Refusal.new(.DeadlineExceeded, "cannot end the server for sandbox ${s.name}"),
-            }
-            if !wait_unlocked("$dir/acting.lock", 2_000) { fail blooddive.Refusal.new(.DeadlineExceeded, "the server for sandbox ${s.name} would not end") }
-            result = .Ended
-        }
-        out.push((s.name.clone(), result))
+    let stuck = ""
+    for r in rows {
+        if (try check_name(r.name)) is .Err(_) { continue }
+        let dir = "$root/${r.name}"
+        if wait_unlocked("$dir/acting.lock", patience_ms) { out.push((r.name.clone(), .Released)); continue }
+        // The lock is held, so the process that wrote this id is still alive. If it ends by itself
+        // right now the kill fails, and the lock is free all the same.
+        let _: Option<()> = try { std.sys.Process.kill(std.num.parse_u64(std.sys.Fs.read_text("$dir/owner.pid")?.trim())?, 9)? }
+        if wait_unlocked("$dir/acting.lock", 2_000) { out.push((r.name.clone(), .Ended)) } else { stuck.push(" ${r.name}") }
     }
+    if !stuck.is_empty() { fail blooddive.Refusal.new(.DeadlineExceeded, "these sandboxes' servers would not end:$stuck") }
     out
 }
 

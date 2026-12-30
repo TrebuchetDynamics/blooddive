@@ -4,21 +4,36 @@ namespace blooddive_desk
 /// Shared memory for one frame, kept between captures because the size rarely changes.
 priv linear struct Buffer { file: std.os.Fd, pool: u32, id: u32, layout: blooddive.FrameLayout, format: u32, len: u64 }
 
-pub linear struct Screen { priv manager: u32, priv shm: u32, priv outputs: Vec<(str, u32)>, priv buffer: Option<Buffer>, priv dir: str }
+pub linear struct Screen { priv manager: u32, priv shm: u32, priv outputs: Vec<(str, u32, u32)>, priv buffer: Option<Buffer>, priv dir: str }
 
 /// Binds what capture needs. `dir` must be private to this user; shared memory is created there.
 pub fn Screen.open(mut w: Wayland, dir: str, deadline_ns: u64) -> Screen
     needs { std.os.Libc, std.sys.Clock, std.sys.Net } fails { blooddive.Refusal } {
     let manager = w.need("zwlr_screencopy_manager_v1", 3)?
     let shm = w.need("wl_shm", 1)?
-    let ids: Vec<u32> = []
-    for g in w.globals.clone() { if g.interface == "wl_output" { ids.push(w.bind(g, 4)) } }
-    let outputs: Vec<(str, u32)> = []
+    let outputs = learn_outputs(mut w, [], deadline_ns)?
+    Screen { manager, shm, outputs, buffer: .None, dir: dir.clone() }
+}
+
+/// Every output on offer as (name, object, global), keeping the objects already bound.
+priv fn learn_outputs(mut w: Wayland, known: [(str, u32, u32)], deadline_ns: u64) -> Vec<(str, u32, u32)>
+    needs { std.os.Libc, std.sys.Clock, std.sys.Net } fails { blooddive.Refusal } {
+    let out: Vec<(str, u32, u32)> = []
+    let fresh: Vec<(u32, u32)> = []
+    for g in w.globals.clone() {
+        if g.interface != "wl_output" { continue }
+        let old = false
+        for k in known { if k.2 == g.name { out.push(k.clone()); old = true } }
+        if !old {
+            if fresh.len() >= blooddive.MAX_OUTPUTS { fail lost("the compositor offers too many outputs") }
+            fresh.push((w.bind(g, 4), g.name))
+        }
+    }
     for m in w.roundtrip(deadline_ns)? {
         // wl_output.name, since version 4.
-        if m.opcode == 4 && ids.contains(m.object) { outputs.push((m.text(0), m.object)) }
+        if m.opcode == 4 { for f in fresh { if f.0 == m.object && out.len() < blooddive.MAX_OUTPUTS * 2 { out.push((m.text(0), f.0, f.1)) } } }
     }
-    Screen { manager, shm, outputs, buffer: .None, dir: dir.clone() }
+    out
 }
 
 pub fn Screen.close(move s: Screen) needs { std.sys.Fs } {
@@ -70,6 +85,11 @@ priv fn Screen.prepare(mut s: Screen, mut w: Wayland, layout: blooddive.FrameLay
 /// One frame of `output`, upright. The cursor is drawn only when asked for.
 pub fn Screen.capture(mut s: Screen, mut w: Wayland, output: blooddive.Output, cursor: bool, deadline_ns: u64) -> image.Image
     needs { FdSys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } fails { blooddive.Refusal } {
+    if s.output_object(output.name) is .None {
+        // Plugged in since we connected.
+        let _ = w.roundtrip(deadline_ns)?
+        s.outputs = learn_outputs(mut w, s.outputs, deadline_ns)?
+    }
     let .Some(object) = s.output_object(output.name) else { fail blooddive.Refusal.new(.OutputMissing, "the compositor does not offer that output for capture") }
     let frame = w.new_id()
     w.tx.begin(s.manager, 0); w.tx.uint(frame); w.tx.int(if cursor { 1 } else { 0 }); w.tx.uint(object); w.tx.end()
@@ -90,6 +110,7 @@ pub fn Screen.capture(mut s: Screen, mut w: Wayland, output: blooddive.Output, c
             // buffer_done: every layout has been offered, so choose and copy
             6 => {
                 let .Some(pick) = offer else { w.simple(frame, 1); fail blooddive.Refusal.new(.UnsupportedCapability, "no supported pixel format was offered") }
+                if output.turn.upright(pick.0.size) != output.raster { w.simple(frame, 1); fail blooddive.Refusal.new(.StaleContext, "the output changed size during capture") }
                 s.prepare(mut w, pick.0, pick.1, deadline_ns)?
                 let id = match s.buffer { .Some(b) => b.id, .None => 0u32 }
                 w.tx.begin(frame, 0); w.tx.uint(id); w.tx.end()

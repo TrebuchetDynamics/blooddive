@@ -4,6 +4,10 @@ namespace blooddive_desk
 
 priv const DISPLAY: u32 = 1
 
+/// Far more than a real compositor has. The other end may be a hostile program in the sandbox.
+priv const MAX_GLOBALS: u64 = 512
+priv const MAX_EVENTS: u64 = 4_096
+
 @derive(Eq, Show)
 pub struct Global { pub name: u32, pub interface: str, pub version: u32 }
 
@@ -104,9 +108,13 @@ pub fn Wayland.event(mut w: Wayland, deadline_ns: u64) -> Option<blooddive.Messa
         w.rx_at += used
         if m.object == DISPLAY {
             if m.opcode == 0 { fail lost("the compositor reported a protocol error: ${m.text(2)}") }
-            if m.opcode == 1 { w.free_ids.push(m.word(0)) }
+            if m.opcode == 1 {
+                if w.free_ids.len() >= MAX_EVENTS { fail lost("the compositor freed more objects than there were") }
+                w.free_ids.push(m.word(0))
+            }
         } else if m.object == w.registry {
             if m.opcode == 0 {
+                if w.globals.len() >= MAX_GLOBALS { fail lost("the compositor offers too many globals") }
                 w.globals.push(Global { name: m.word(0), interface: m.text(1), version: m.word(m.after_text(1)) })
             } else {
                 let gone = m.word(0)
@@ -129,6 +137,7 @@ pub fn Wayland.roundtrip(mut w: Wayland, deadline_ns: u64) -> Vec<blooddive.Mess
             .None => fail blooddive.Refusal.new(.DeadlineExceeded, "the compositor did not answer in time"),
             .Some(m) => {
                 if m.object == done { return seen }
+                if seen.len() >= MAX_EVENTS { fail lost("the compositor sent too many events") }
                 seen.push(move m)
             }
         }

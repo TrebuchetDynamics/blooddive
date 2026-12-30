@@ -55,8 +55,6 @@ pub struct StartArgs {
     transform: str,
     @cli.Command(help: "Number of outputs, 1 to 4", default: "1")
     outputs: u64,
-    @cli.Command(help: "Let programs in the sandbox reach the network")
-    network: bool = false,
     @cli.Command(help: "Show this directory to the sandbox, read-only; repeatable")
     share: Vec<str> = [],
     @cli.Command(help: "Show this directory to the sandbox and let it write there; repeatable")
