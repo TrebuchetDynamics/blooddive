@@ -1,0 +1,36 @@
+#!/bin/sh
+# Runs scripts/check on Arch Linux, as a normal user, in a container that is removed afterwards.
+# Uses podman, or docker if there is no podman; CONTAINER=docker picks one. The `archlinux` image stays.
+set -eu
+image=docker.io/library/archlinux:latest
+
+if [ "${1:-}" != --inside ]; then
+  root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+  tool=${CONTAINER:-$(command -v podman || command -v docker)} || { echo "install podman or docker" >&2; exit 1; }
+  # bwrap makes namespaces and mounts /proc, which a container's default limits forbid.
+  exec "$tool" run --rm --security-opt unmask=ALL --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+    -v "$root:/src:ro" "$image" sh /src/scripts/check-arch --inside
+fi
+
+pacman -Syu --noconfirm --noprogressbar --needed git clang lld sway bubblewrap foot grim python ttf-dejavu >/tmp/pacman.log 2>&1 || { tail -30 /tmp/pacman.log; exit 1; }
+pacman -Q sway bubblewrap clang glibc
+[ ! -e /media ] || { echo "this image has /media, so it cannot show that a sandbox starts without it" >&2; exit 1; }
+
+useradd -m tester
+install -d -o tester -m 700 /run/user/tester
+install -d -o tester /home/tester/blooddive
+tar -C /src --exclude=./build --exclude=./.git --exclude=./.worktrees -cf - . | runuser -u tester -- tar -C /home/tester/blooddive -xf -
+as_tester() { runuser -u tester -- env HOME=/home/tester XDG_RUNTIME_DIR=/run/user/tester "$@"; }
+cd /home/tester/blooddive
+as_tester scripts/bootstrap
+as_tester scripts/check
+
+echo "with a file in /media:"
+mkdir /media && echo secret >/media/secret
+as_tester python3 tests/e2e.py sandbox_walls
+
+echo "without /home:"
+cp build/blooddive /usr/local/bin/
+cd / && mv /home /home.away
+if said=$(as_tester blooddive sandbox start 2>&1); then echo "a sandbox started without /home" >&2; exit 1; fi
+case "$said" in *"needs /home"*) echo "ok    refused: $said" ;; *) echo "wrong refusal: $said" >&2; exit 1 ;; esac

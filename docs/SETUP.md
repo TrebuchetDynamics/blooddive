@@ -1,5 +1,12 @@
 # Setup
 
+## Packages
+
+Ubuntu: `sudo apt install sway bubblewrap clang lld`
+
+Arch and Omarchy: `sudo pacman -S --needed sway bubblewrap clang lld`. This installs Sway beside your
+window manager, because a sandbox runs Sway inside; it does not change the desktop you log in to.
+
 ## If `doctor` says `bwrap` cannot create a sandbox
 
 Ubuntu 24.04 and later stop ordinary programs from creating user namespaces. Ubuntu ships a profile

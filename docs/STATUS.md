@@ -8,6 +8,8 @@ On Ubuntu 24.04.5, kernel 7.0, Sway 1.9 with software rendering, x86_64:
 
 - 24 core tests and 21 end-to-end tests. The end-to-end client is Python, so protocol and pixels are
   checked by code that shares nothing with BloodDive.
+- The same tests on Arch Linux (2026-12-31, Sway 1.12, bubblewrap 0.13.1, Clang 23.1.7), as a normal
+  user in a podman container on that Ubuntu machine: `scripts/check-arch`.
 - OpenCode 1.19.6 and 2.7.0 through `tests/opencode.py`: discovery, tool calls, the picture arriving
   in the model's input, one real click, and the picture after it. The model was a script.
 - MCP versions 2025-06-18, 2025-11-25 and 2026-07-28.
@@ -16,6 +18,7 @@ On Ubuntu 24.04.5, kernel 7.0, Sway 1.9 with software rendering, x86_64:
 
 - A real vision model using it.
 - Claude Code and Codex. `connect` prints their settings; only the format was checked.
+- Arch or Omarchy installed on a real machine, and `scripts/check-arch` with docker.
 - Ubuntu 26.04 and Sway 1.11, ARM, a graphics card, or a physical screen.
 - `--desktop` on a person's real session. It was tested by posing a sandbox as one.
 - Sessions longer than a minute. `tests/soak.py` clicks without pause for 40 seconds: 246 clicks, each
