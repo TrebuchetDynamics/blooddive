@@ -38,6 +38,16 @@ build/blooddive connect opencode --allow-input
 
 [Setup for each agent](docs/SETUP.md), including a bug to know about in OpenCode 1.14.48.
 
+**Your agent keeps its other tools, such as a shell on your computer.** For an OpenCode 2 session that
+should have the desktop and nothing else, add this to the same `opencode.json`:
+
+```json
+"permissions": [
+  { "action": "*", "resource": "*", "effect": "deny" },
+  { "action": "blooddive_*", "resource": "*", "effect": "allow" }
+]
+```
+
 ## What the agent gets
 
 | Tool | Does |

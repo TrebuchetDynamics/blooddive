@@ -53,6 +53,9 @@ click and type.
 Use OpenCode 1.14.49 or newer. Version 1.14.48 drops every picture on Linux and says it "could not be
 resized" ([its issue 27109](https://github.com/anomalyco/opencode/issues/27109)).
 
+The agent keeps its other tools, such as a shell. For OpenCode 2, the [README](../README.md#quick-start)
+has rules that leave it only the desktop.
+
 Start the sandbox before the agent. If the sandbox restarts, restart the agent's server too.
 
 ## Let an agent see your own desktop

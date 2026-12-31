@@ -19,7 +19,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .toolchain
-          key: blood-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/bootstrap', 'workspace.blood') }}
+          key: blood-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/bootstrap', 'scripts/fetch-opencode', 'workspace.blood') }}
       - run: sudo apt-get update -q && sudo apt-get install -qy clang lld sway bubblewrap foot grim apparmor-profiles
       - name: Let bwrap create namespaces, as docs/SETUP.md says
         run: |
@@ -30,6 +30,11 @@ jobs:
         run: |
           export XDG_RUNTIME_DIR="$(mktemp -d)"
           scripts/check
+      - name: Check with OpenCode 2 and a scripted model
+        run: |
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          opencode=$(scripts/fetch-opencode)
+          OPENCODE="$opencode" python3 tests/opencode.py
   arch:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

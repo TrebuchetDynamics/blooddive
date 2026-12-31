@@ -1,0 +1,22 @@
+#!/bin/sh
+# Downloads the pinned OpenCode for tests/opencode.py into .toolchain/ and prints its path. Only the
+# tests use it: BloodDive does not need OpenCode. The archive must match the SHA-256 written below.
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+ver=2.7.0
+sum=da3079ad0a80fa2c4c751ac5a14e1d6f7877f2529cbc417a039fe563e7171c60
+[ "$(uname -sm)" = "Linux x86_64" ] || { echo "no pinned OpenCode build for $(uname -sm)" >&2; exit 1; }
+dir="$root/.toolchain/opencode-$ver"
+if [ ! -x "$dir/opencode" ]; then
+  tmp="$root/.toolchain/tmp.$$"
+  mkdir -p "$tmp/out"
+  trap 'rm -rf "$tmp"' EXIT
+  name=opencode-linux-x64.tar.gz
+  echo "downloading OpenCode $ver (about 130 MB)" >&2
+  curl -fsSL --retry 3 "https://github.com/anomalyco/opencode/releases/download/v$ver/$name" -o "$tmp/$name"
+  got=$(sha256sum "$tmp/$name")
+  [ "${got%% *}" = "$sum" ] || { echo "checksum mismatch for $name: got ${got%% *}" >&2; exit 1; }
+  tar -xzf "$tmp/$name" -C "$tmp/out"
+  mv "$tmp/out" "$dir"
+fi
+echo "$dir/opencode"
