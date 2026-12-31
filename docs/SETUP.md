@@ -8,6 +8,9 @@ Arch and Omarchy: `sudo pacman -S --needed sway bubblewrap clang lld`. This inst
 window manager, because a sandbox runs Sway inside unless you ask for Hyprland; it does not change the
 desktop you log in to. For Hyprland sandboxes add `labwc`.
 
+`tests/model.py --tasks` also needs GTK 3 for the system's Python. Ubuntu: `sudo apt install python3-gi
+gir1.2-gtk-3.0`. Arch: `sudo pacman -S --needed python-gobject gtk3`. BloodDive itself does not need it.
+
 ## If `doctor` says `bwrap` cannot create a sandbox
 
 Ubuntu 24.04 and later stop ordinary programs from creating user namespaces. Ubuntu ships a profile

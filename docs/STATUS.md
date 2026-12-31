@@ -6,20 +6,21 @@
 
 On Ubuntu 24.04.5, kernel 7.0, Sway 1.9 with software rendering, x86_64:
 
-- 27 core tests and 26 end-to-end tests. The end-to-end client is Python, so protocol and pixels are
+- 29 core tests and 27 end-to-end tests. The end-to-end client is Python, so protocol and pixels are
   checked by code that shares nothing with BloodDive.
 - The same tests on Arch Linux (2026-12-31, Sway 1.12, bubblewrap 0.13.1, Clang 23.1.7), as a normal
   user in a podman container on that Ubuntu machine: `scripts/check-arch`.
 - Looking at Hyprland 0.57.2 with a graphics card, inside headless labwc in that container:
   `tests/hyprland.py`. Pictures equal `grim`'s on every pixel in all four rotations and at scales 1,
   1.25 and 1.5. CI has no graphics card, so it tests with a stand-in for Hyprland and skips this.
-- The same 26 end-to-end tests in Hyprland 0.57.2 sandboxes, in that container, on an AMD card.
+- The same 27 end-to-end tests in Hyprland 0.57.2 sandboxes, in that container, on an AMD card.
 - OpenCode 2.7.0 on every change, and 1.19.6 by hand, through `tests/opencode.py`: discovery, tool
   calls, the picture arriving in the model's input, one real click, and the picture after it. With the
   rules in the README, OpenCode 2 offers the model no other tools. The model was a script.
-- One real vision model, DeepSeek V4.1 Flash 1214, through OpenCode 2.7.0: it clicked a button at a random
-  place exactly once in 10 of 10 rounds. [Numbers](MODELS.md). `tests/model.py` repeats this by hand and
-  costs money.
+- One real vision model, DeepSeek V4.1 Flash 1214, through OpenCode 2.7.0. It filled in, saved and confirmed an
+  order form and read the order number from the screen in 14 of 15 runs, without help. It clicked a button at a
+  random place exactly once in 10 of 10. `blooddive stop` in the middle of a task ended it.
+  [Numbers and the failure](MODELS.md). `tests/model.py` repeats this by hand and costs money.
 - Pi 1.10.0 with `integrations/pi/blooddive.ts`, by hand, through `tests/pi.py`: two sessions at once,
   one real click, cancelling, a lost server, `kill -9`, and no `blooddive`. The model was a script. CI
   does not run this, because it has no Pi.
@@ -29,7 +30,7 @@ On Ubuntu 24.04.5, kernel 7.0, Sway 1.9 with software rendering, x86_64:
 
 ## Not tested
 
-- Any other vision model, and any task harder than clicking one large button.
+- Any other vision model, and any task longer than one small form.
 - An Orbi delivery with the Pi extension. Only its settings were checked, with Orbi 0.7.41's loader.
 - Claude Code and Codex. `connect` prints their settings; only the format was checked.
 - Hyprland 0.55 and 0.56. They store turned captures differently; that was read in their source.
