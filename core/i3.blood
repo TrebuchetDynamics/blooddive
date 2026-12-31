@@ -52,11 +52,12 @@ priv fn walk_i3(n: I3Node, above: I3Place, mut s: Snapshot, mut in_use: str) fai
     }
     if at.full == .Some(n.id) { at.full = .None }
     if n.focused { in_use = at.output.clone() }
-    if n.window is .Some(_) && n.nodes.len() == 0 {
+    if n.window is .Some(window) && n.nodes.len() == 0 {
         let class = match n.window_properties { .Some(p) => p.class.clone() ?? "", .None => "" }
-        if !n.rect.is_sane() || class.len() > MAX_NAME || at.output.len() > MAX_NAME || at.workspace.len() > MAX_NAME || s.windows.len() >= MAX_WINDOWS { fail absurd() }
+        if window > 0xffff_ffff || !n.rect.is_sane() || class.len() > MAX_NAME || at.output.len() > MAX_NAME || at.workspace.len() > MAX_NAME || s.windows.len() >= MAX_WINDOWS { fail absurd() }
         s.windows.push(Window {
-            id: n.id, app_id: class, output: at.output.clone(), workspace: at.workspace.clone(), logical: n.rect,
+            // Not `n.id`: that is an address in i3's memory, which the next window may get.
+            id: window, app_id: class, output: at.output.clone(), workspace: at.workspace.clone(), logical: n.rect,
             focused: n.focused, visible: at.shown && at.full is .None, floating: at.floating, fullscreen: (n.fullscreen_mode ?? 0) > 0,
         })
     }

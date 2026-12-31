@@ -11,4 +11,5 @@ scripts/blood build --release fixture -o build/fixture
 build/blooddive self-check
 python3 tests/e2e.py
 echo "in i3 sandboxes:"
-TEST_WM=i3 python3 tests/e2e.py compositor_hangs hostile_compositor no_host_network sandbox_walls stubborn_files swapped_socket
+TEST_WM=i3 python3 tests/e2e.py authority cancel_and_stop_mid_action compositor_hangs emergency_stop first_demo hostile_compositor lost_agent_and_lost_server \
+  no_host_network pointer_steps sandbox_walls stubborn_files stuck_key swapped_socket

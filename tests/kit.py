@@ -4,6 +4,7 @@ They are written in another language on purpose. BloodDive's own code cannot vou
 protocol and pixels.
 """
 import base64, json, os, pathlib, queue, random, struct, subprocess, threading, time, zlib
+from x11 import X11
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BIN = str(ROOT / "build/blooddive")
@@ -12,8 +13,6 @@ RUNTIME = pathlib.Path(os.environ["XDG_RUNTIME_DIR"]) / "blooddive"
 
 # `TEST_WM=hyprland` runs the same tests in sandboxes of that kind. With `i3`, only some apply.
 WM = os.environ.get("TEST_WM", "sway")
-# An i3 sandbox takes no input yet, so its tests only look.
-INPUT = [] if WM == "i3" else ["--allow-input"]
 
 # Everything the programs under test may know about this machine.
 ENV = {k: os.environ[k] for k in ("PATH", "XDG_RUNTIME_DIR", "HOME") if k in os.environ}
@@ -198,9 +197,13 @@ class Sandbox:
         cli("sandbox", "run", "--name", self.name, "--", *argv)
         until(lambda: len(self.windows()) > before, f"a window from {argv}")
 
-    def fixture(self, marker=None):
+    def fixture(self, marker=None, *more):
         self.n += 1
-        return Fixture(self, self.dir / "run" / f"fixture-{self.n}.log", marker or f"{random.getrandbits(24):06x}")
+        return Fixture(self, self.dir / "run" / f"fixture-{self.n}.log", marker or f"{random.getrandbits(24):06x}", *more)
+
+    def x11(self):
+        """A connection of the test's own to an i3 sandbox's X server."""
+        return X11(self.screen, 5)
 
     def client(self, *args, **more):
         return Client("--sandbox", self.name, *args, **more)
@@ -226,9 +229,9 @@ class Sandbox:
 class Fixture:
     """The test window, and what it says it received."""
 
-    def __init__(self, box, log, marker):
+    def __init__(self, box, log, marker, *more):
         self.log, self.marker = log, tuple(bytes.fromhex(marker))
-        box.run(*([FIXTURE] if box.wm != "i3" else ["/usr/bin/python3", str(ROOT / "tests/xwindow.py")]), str(log), marker)
+        box.run(*([FIXTURE] if box.wm != "i3" else ["/usr/bin/python3", str(ROOT / "tests/xwindow.py")]), str(log), marker, *more)
         until(lambda: self.events("shown"), "the fixture's first frame")
         time.sleep(0.2)
 
@@ -239,6 +242,10 @@ class Fixture:
 
     def count(self):
         return max([r["count"] for r in self.events("button")], default=0)
+
+    def text(self):
+        """What was typed, as an X11 program read it."""
+        return "".join(r.get("text", "") for r in self.events("key"))
 
     def held(self):
         """Buttons and keys the application believes are down."""

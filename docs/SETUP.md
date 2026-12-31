@@ -43,8 +43,8 @@ on Omarchy. It needs Hyprland 0.57 or newer, `labwc`, and a graphics card that `
 offers. It uses BloodDive's own settings, not yours. Hyprland accepts only sizes that the scale divides
 into whole numbers, such as 1200x720 at 1.5. Its [walls are weaker](SAFETY.md#what-it-does-not-protect).
 
-`blooddive sandbox start --wm i3` runs i3 on an X server of its own, to see how a program looks there. So far an
-agent can only look: leave out `--allow-input`.
+`blooddive sandbox start --wm i3` runs i3 on an X server of its own, for programs that need X11 or to see how one
+behaves there. It has one output, without scale or rotation.
 
 ## Connect an agent
 

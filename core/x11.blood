@@ -1,4 +1,5 @@
-/// The part of the X11 protocol that reads pixels: the greeting and `GetImage`.
+/// The part of the X11 protocol that BloodDive speaks: the greeting, pictures, and what
+/// `desk/x11.blood` needs to press keys and buttons.
 ///
 /// The other end may be a hostile program in the sandbox, so every length is checked before use.
 namespace blooddive
@@ -7,11 +8,17 @@ pub const X11_HEAD: u64 = 8
 pub const X11_REPLY: u64 = 32
 
 @derive(Copy, Eq, Show)
-pub struct X11Screen { pub root: u32, pub visual: u32 }
+pub struct X11Screen {
+    pub root: u32, pub visual: u32,
+    /// Ids this connection may give to things it makes, and the bits that vary within one connection's.
+    pub ids: u32, pub id_mask: u32,
+    pub first_key: u32, pub last_key: u32,
+}
 
-/// What a message from the server is. BloodDive asks for no events, but some come to everybody.
+/// What a message from the server is. `seq` is the low half of the number of the request it is about.
+/// BloodDive asks for no events, but some come to everybody.
 @derive(Copy, Eq, Show)
-pub enum X11Message { Error { code: u8 }, Image { bytes: u64 }, Event }
+pub enum X11Message { Error { code: u8, seq: u16 }, Reply { seq: u16, bytes: u64 }, Event }
 
 priv fn odd(what: str) -> Refusal { Refusal.new(.DesktopLost, "the X server sent $what") }
 
@@ -60,7 +67,9 @@ pub fn x11_screen(b: [u8]) -> X11Screen fails { Refusal } {
         }
     }
     if !plain || !wide || !known { fail Refusal.new(.UnsupportedCapability, "this X server does not use 24-bit colour in 32-bit pixels") }
-    X11Screen { root: u32_at(b, screen), visual }
+    let (first_key, last_key) = (b[26].to_u32(), b[27].to_u32())
+    if first_key < 8 || last_key < first_key { fail odd("an impossible keyboard") }
+    X11Screen { root: u32_at(b, screen), visual, ids: u32_at(b, 4), id_mask: u32_at(b, 8), first_key, last_key }
 }
 
 /// Asks for a part of the screen as 32-bit pixels.
@@ -76,17 +85,223 @@ pub fn x11_get_image(s: X11Screen, area: Box2) -> std.bytes.Bytes fails { Refusa
     out
 }
 
-/// Reads the 32 bytes every message starts with. `pixels` is how many were asked for.
-pub fn x11_message(head: [u8], s: X11Screen, pixels: u64) -> X11Message fails { Refusal } {
+/// Reads the 32 bytes every message starts with.
+pub fn x11_message(head: [u8]) -> X11Message fails { Refusal } {
     if head.len() != X11_REPLY { fail odd("half a message") }
+    let seq = u16_at(head, 2).to_u16()
     match head[0] & 0x7f {
-        0 => .Error { code: head[1] },
-        1 => {
-            if head[1] != 24 || u32_at(head, 8) != s.visual || u32_at(head, 4).to_u64() != pixels { fail odd("a picture that was not asked for") }
-            .Image { bytes: pixels * 4 }
-        }
+        0 => .Error { code: head[1], seq },
+        1 => .Reply { seq, bytes: u32_at(head, 4).to_u64() * 4 },
         // Only extensions BloodDive never turns on send this one, which has a length of its own.
         35 => fail odd("an event that was not asked for"),
         _ => .Event,
     }
+}
+
+/// Whether a reply is a picture of this screen.
+pub fn x11_is_picture(head: [u8], s: X11Screen) -> bool { head.len() == X11_REPLY && head[1] == 24 && u32_at(head, 8) == s.visual }
+
+/// Any request made of whole words after its first one.
+pub fn x11_request(code: u32, small: u32, words: [u32]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(code | (small << 8) | ((words.len().to_u32() + 1) << 16))
+    for w in words { out.push_u32_le(w) }
+    out
+}
+
+/// `QueryExtension` (98) and `InternAtom` (16) both ask about a name.
+pub fn x11_about(code: u32, name: str) -> std.bytes.Bytes {
+    let words: Vec<u32> = [name.len().to_u32()]
+    let raw = std.bytes.of_str(name)
+    for i in 0..(raw.len() + 3) / 4 {
+        let w: u32 = 0
+        for k in 0..4u64 { if i * 4 + k < raw.len() { w = w | (raw[i * 4 + k].to_u32() << (k * 8).to_u32()) } }
+        words.push(w)
+    }
+    x11_request(code, 0, words)
+}
+
+/// The number an extension's requests carry, if the server has it.
+pub fn x11_extension(head: [u8]) -> Option<u32> { if head.len() == X11_REPLY && head[8] == 1 && head[9] >= 128 { .Some(head[9].to_u32()) } else { .None } }
+
+@derive(Copy, Eq, Show)
+pub enum X11Fake { Key { code: u32, down: bool }, Button { n: u32, down: bool }, Move { x: u32, y: u32 } }
+
+/// XTEST's `FakeInput`, to be carried out at once.
+pub fn x11_fake(xtest: u32, root: u32, f: X11Fake) -> std.bytes.Bytes {
+    let (what, at) = match f {
+        .Key { code, down } => ((if down { 2u32 } else { 3 }) | (code << 8), 0u32),
+        .Button { n, down } => ((if down { 4u32 } else { 5 }) | (n << 8), 0u32),
+        .Move { x, y } => (6u32, x | (y << 16)),
+    }
+    x11_request(xtest, 2, [what, 0, root, 0, 0, at, 0, 0])
+}
+
+/// One word of a message.
+pub fn x11_word(head: [u8], at: u64) -> u32 fails { Refusal } { if head.len() < at + 4 { fail odd("half a message") }; u32_at(head, at) }
+
+/// The keys a `QueryKeymap` reply says are down.
+pub fn x11_down(head: [u8], body: [u8]) -> Vec<u32> fails { Refusal } {
+    if head.len() != X11_REPLY || body.len() != 8 { fail odd("half a key state") }
+    let out: Vec<u32> = []
+    for code in 0..256u64 {
+        let b = if code / 8 < 24 { head[8 + code / 8] } else { body[code / 8 - 24] }
+        if (b.to_u32() >> (code % 8).to_u32()) & 1 == 1 { out.push(code.to_u32()) }
+    }
+    out
+}
+
+/// The modifiers, keyboard group and buttons 1 to 5 a `QueryPointer` reply says are in force. It cannot tell of others.
+pub fn x11_mask(head: [u8]) -> u32 fails { Refusal } {
+    if head.len() != X11_REPLY { fail odd("half a pointer state") }
+    u16_at(head, 24).to_u32()
+}
+
+pub const X11_BUTTONS: u32 = 0x1f00
+/// All but Num Lock, which changes no key BloodDive uses.
+pub const X11_MODIFIERS: u32 = 0x60ef
+
+/// Asks which process each window belongs to: X-Resource's `QueryClientIds`.
+pub fn x11_ask_pids(xres: u32, windows: [u64]) -> std.bytes.Bytes {
+    let words: Vec<u32> = [windows.len().to_u32()]
+    for w in windows { words.push((w & 0xffff_ffff).to_u32()); words.push(2) }
+    x11_request(xres, 4, words)
+}
+
+/// Joins each window's id with its process. An X server gives a closed window's id to the next program,
+/// and then only the process tells the two apart.
+pub fn x11_name_windows(mut s: Snapshot, body: [u8], id_mask: u32) {
+    let at: u64 = 0
+    while at + 16 <= body.len() {
+        let client = u32_at(body, at)
+        let n = u32_at(body, at + 8).to_u64()
+        if u32_at(body, at + 4) == 2 && n == 4 {
+            let pid = u32_at(body, at + 12).to_u64()
+            for i in 0..s.windows.len() {
+                let id = s.windows[i].id
+                if id <= 0xffff_ffff && (id.to_u32() & (0xffff_ffff ^ id_mask)) == client { s.windows[i].id = id | (pid << 32) }
+            }
+        }
+        at += 12 + n
+    }
+}
+
+/// The number X11 has for a key name of [[Chord]] or [[keysym_of]].
+pub fn x11_keysym(name: str) -> u32 {
+    let named = [("Return", 0xff0du32), ("Tab", 0xff09), ("Escape", 0xff1b), ("BackSpace", 0xff08), ("Delete", 0xffff), ("Insert", 0xff63), ("Home", 0xff50),
+        ("End", 0xff57), ("Prior", 0xff55), ("Next", 0xff56), ("Up", 0xff52), ("Down", 0xff54), ("Left", 0xff51), ("Right", 0xff53), ("space", 0x20),
+        ("Menu", 0xff67), ("plus", 0x2b), ("F1", 0xffbe), ("F2", 0xffbf), ("F3", 0xffc0), ("F4", 0xffc1), ("F5", 0xffc2), ("F6", 0xffc3), ("F7", 0xffc4),
+        ("F8", 0xffc5), ("F9", 0xffc6), ("F10", 0xffc7), ("F11", 0xffc8), ("F12", 0xffc9)]
+    for n in named { if n.0 == name { return n.1 } }
+    let u: u32 = 0
+    for c in name.chars() {
+        let d: u32 = c
+        if d >= 0x30 && d <= 0x39 { u = u * 16 + d - 0x30 }
+        if d >= 0x41 && d <= 0x46 { u = u * 16 + d - 0x37 }
+    }
+    // Latin-1 has numbers of its own; everything else is Unicode plus a mark.
+    if u < 0x100 { u } else { 0x0100_0000 | u }
+}
+
+/// Keys an agent can always name. They are never given another meaning.
+priv fn x11_usual(sym: u32) -> bool {
+    (sym >= 0x20 && sym < 0x7f) || (sym >= 0xffbe && sym <= 0xffc9) || (sym >= 0xff50 && sym <= 0xff57)
+        || sym == 0xff0d || sym == 0xff09 || sym == 0xff1b || sym == 0xff08 || sym == 0xffff || sym == 0xff63 || sym == 0xff67
+}
+
+/// The X server's keyboard as it is now: any program in the sandbox may change it.
+@derive(Eq, Show)
+pub struct X11Keys { priv first: u32, priv per: u64, priv syms: Vec<u32>, priv mods: Vec<u32> }
+
+/// Reads the replies to `GetKeyboardMapping` and `GetModifierMapping`.
+pub fn x11_keys(s: X11Screen, head: [u8], body: [u8], mods: [u8]) -> X11Keys fails { Refusal } {
+    let count = (s.last_key - s.first_key + 1).to_u64()
+    let per = if head.len() == X11_REPLY { head[1].to_u64() } else { 0 }
+    if per == 0 || body.len() != count * per * 4 { fail odd("half a keyboard") }
+    let k = X11Keys { first: s.first_key, per, syms: [], mods: [] }
+    for i in 0..count * per { k.syms.push(u32_at(body, i * 4)) }
+    for m in mods { if m != 0 { k.mods.push(m.to_u32()) } }
+    k
+}
+
+/// What a key means, alone and with Shift.
+priv fn X11Keys.pair(k: X11Keys, i: u64) -> (u32, u32) { (k.syms[i * k.per], if k.per > 1 { k.syms[i * k.per + 1] } else { 0 }) }
+
+priv fn X11Keys.changes_others(k: X11Keys, code: u32) -> bool {
+    for m in k.mods { if m == code { return true } }
+    false
+}
+
+/// The key for `sym`, and whether it needs Shift.
+priv fn X11Keys.find(k: X11Keys, sym: u32) -> Option<(u32, bool)> {
+    for shifted in [false, true] {
+        for i in 0..k.syms.len() / k.per {
+            let code = k.first + i.to_u32()
+            let (alone, above) = k.pair(i)
+            if (if shifted { above } else { alone }) == sym && !k.changes_others(code) { return .Some((code, shifted)) }
+        }
+    }
+    .None
+}
+
+/// The key that holds modifier `m`, one of the `MOD_` bits.
+pub fn X11Keys.modifier(k: X11Keys, m: u32) -> u32 fails { Refusal } {
+    let sym: u32 = if m == MOD_SHIFT { 0xffe1 } else if m == MOD_CTRL { 0xffe3 } else if m == MOD_ALT { 0xffe9 } else { 0xffeb }
+    for i in 0..k.syms.len() / k.per {
+        let code = k.first + i.to_u32()
+        if k.pair(i).0 == sym && k.changes_others(code) { return code }
+    }
+    fail Refusal.new(.UnsupportedCapability, "this sandbox's keyboard was changed and lacks a modifier key")
+}
+
+/// How to type some keysyms: which keys to change first, then each key and whether it needs Shift.
+@derive(Eq, Show)
+pub struct X11Typing {
+    pub changes: Vec<(u32, u32)>, pub strokes: Vec<(u32, bool)>,
+    /// A changed key had already typed something else.
+    pub reuses: bool,
+}
+
+/// Finds a key for each of `want`, and gives those that have none a key nobody names. Such a key keeps its
+/// character: a slow program looks it up only when it handles the press. `next` walks through all keys, so one
+/// is given a new character only after all the others were.
+pub fn X11Keys.typing(k: X11Keys, want: [u32], mut next: u64) -> X11Typing fails { Refusal } {
+    let now = X11Keys { first: k.first, per: k.per, syms: k.syms.clone(), mods: k.mods.clone() }
+    let out = X11Typing { changes: [], strokes: [], reuses: false }
+    let count = k.syms.len() / k.per
+    let taken: Vec<bool> = Vec.filled(count, false)
+    for sym in want { if now.find(sym) is .Some(at) { taken[(at.0 - k.first).to_u64()] = true } }
+    for sym in want {
+        if now.find(sym) is .None {
+            let free: Option<u64> = .None
+            for _ in 0..count {
+                let i = next % count
+                next = i + 1
+                let (a, b) = now.pair(i)
+                if !taken[i] && !x11_usual(a) && !x11_usual(b) && !now.changes_others(k.first + i.to_u32()) { free = .Some(i); break }
+            }
+            let .Some(i) = free else { fail Refusal.new(.UnsupportedCapability, "too many different characters for one step; type the text in parts") }
+            let (a, b) = now.pair(i)
+            if a != 0 && a == b { out.reuses = true }
+            taken[i] = true
+            now.syms[i * k.per] = sym
+            if k.per > 1 { now.syms[i * k.per + 1] = sym }
+            out.changes.push((k.first + i.to_u32(), sym))
+        }
+        let .Some(at) = now.find(sym) else { fail Refusal.new(.UnsupportedCapability, "this sandbox's keyboard cannot type that") }
+        out.strokes.push(at)
+    }
+    out
+}
+
+/// Gives a key one meaning, with and without Shift. With only one given, X11 would take a capital for its small letter.
+pub fn x11_set_key(code: u32, sym: u32) -> std.bytes.Bytes { x11_request(100, 1, [code | (2 << 8), sym, sym]) }
+
+/// Asks i3 to answer once it has handled everything the X server sent it before this. This is i3's own sync protocol.
+pub fn x11_ask_i3(root: u32, atom: u32, window: u32, nonce: u32) -> std.bytes.Bytes {
+    x11_request(25, 0, [root, 0x18_0000, 33 | (32 << 8), root, atom, window, nonce, 0, 0, 0])
+}
+
+pub fn x11_i3_answered(event: [u8], atom: u32, window: u32, nonce: u32) -> bool {
+    event.len() == X11_REPLY && event[0] & 0x7f == 33 && u32_at(event, 8) == atom && u32_at(event, 12) == window && u32_at(event, 16) == nonce
 }

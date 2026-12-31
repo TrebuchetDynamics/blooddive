@@ -1,4 +1,4 @@
-/// One connected desktop: its window manager for facts, Wayland for pixels and input, or X11 for pixels.
+/// One connected desktop: its window manager for facts, and Wayland or X11 for pixels and input.
 namespace blooddive_desk
 
 /// Which window manager says where outputs and windows are, and the socket it listens on.
@@ -6,11 +6,6 @@ namespace blooddive_desk
 pub enum Facts { Sway { path: str }, Hyprland { path: str }, I3 { path: str } }
 
 pub fn Facts.label(f: Facts) -> str { match f { .Sway { .. } => "Sway", .Hyprland { .. } => "Hyprland", .I3 { .. } => "i3" } }
-
-/// Input goes through Wayland only.
-pub fn Facts.takes_input(f: Facts) -> bool { !(f is .I3 { .. }) }
-
-pub fn look_only() -> blooddive.Refusal { blooddive.Refusal.new(.UnsupportedCapability, "an i3 sandbox can only be looked at so far; for input, start one with --wm sway") }
 
 /// Where a desktop listens. `pixels` is its Wayland socket, or for i3 its X11 socket. `sandbox` is `None` for the person's own desktop, and then
 /// [[Desk.grant_input]] refuses.
@@ -104,16 +99,26 @@ pub fn Desk.snapshot(mut d: Desk) -> blooddive.Snapshot needs { std.os.Libc, std
     match d.target.facts {
         .Hyprland { path } => hypr_snapshot(d.target, path, deadline)?,
         .Sway { .. } => match d.sway { .Some(s) => s.snapshot(deadline)?, .None => fail lost("Sway is not connected") },
-        .I3 { .. } => match d.sway { .Some(s) => s.i3_snapshot(deadline)?, .None => fail lost("i3 is not connected") },
+        .I3 { .. } => {
+            let now = match d.sway { .Some(s) => s.i3_snapshot(deadline)?, .None => fail lost("i3 is not connected") }
+            let x = d.take_x()?
+            let named = try x.name_windows(mut now, deadline)
+            d.put_x(move x)
+            named?
+            now
+        }
     }
 }
 
 pub fn Desk.capture(mut d: Desk, output: blooddive.Output, cursor: bool) -> image.Image
     needs { FdSys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } fails { blooddive.Refusal } {
     let deadline = std.sys.Clock.now() + IO_BUDGET_NS
-    if d.x is .Some(x) {
+    if d.x.is_some() {
         if cursor { fail blooddive.Refusal.new(.UnsupportedCapability, "the pointer cannot be drawn into pictures of an i3 sandbox") }
-        return x.capture(output, deadline)?
+        let x = d.take_x()?
+        let got = try x.capture(output, deadline)
+        d.put_x(move x)
+        return got?
     }
     let w = d.take_way()?
     let got = try w.screen.capture(mut w.wl, output, cursor, deadline)
@@ -128,15 +133,30 @@ priv fn Desk.put_way(mut d: Desk, move w: Way) needs { std.sys.Fs, std.sys.Net }
 /// Takes the Wayland side out, because a value inside an `Option` cannot be changed in place. Whoever
 /// takes it puts it back.
 priv fn Desk.take_way(mut d: Desk) -> Way fails { blooddive.Refusal } {
-    match move std.mem.replace(mut d.way, .None) { .Some(w) => w, .None => fail look_only() }
+    match move std.mem.replace(mut d.way, .None) { .Some(w) => w, .None => fail lost("there is no Wayland connection") }
+}
+
+/// The same for the X11 side.
+priv fn Desk.take_x(mut d: Desk) -> X11 fails { blooddive.Refusal } {
+    match move std.mem.replace(mut d.x, .None) { .Some(x) => x, .None => fail lost("there is no X11 connection") }
+}
+
+priv fn Desk.put_x(mut d: Desk, move x: X11) needs { std.sys.Net } {
+    match move std.mem.replace(mut d.x, .Some(move x)) { .Some(old) => X11.close(move old), .None => () }
 }
 
 /// The lock held while keys or buttons may be down. It sits where the sandbox cannot reach.
 pub fn Desk.acting_path(d: Desk) -> str { "${std.path.parent(d.run) catch { _ => "/" }}/acting.lock" }
 
-/// Creates the virtual devices. Only a sandbox qualifies; there is no override.
+/// Gets the devices ready. Only a sandbox qualifies; there is no override.
 pub fn Desk.grant_input(mut d: Desk) needs { FdSys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } fails { blooddive.Refusal } {
     if d.target.sandbox is .None { fail blooddive.Refusal.new(.PermissionDenied, "input is only available in a sandbox BloodDive started") }
+    if d.x.is_some() {
+        let x = d.take_x()?
+        let ready = try x.grant(std.sys.Clock.now() + IO_BUDGET_NS)
+        d.put_x(move x)
+        return ready?
+    }
     let w = d.take_way()?
     let got = try { if !w.input.granted { w.input = Input.open(mut w.wl, w.dir, std.sys.Clock.now() + IO_BUDGET_NS)? } }
     d.put_way(move w)
@@ -157,6 +177,12 @@ priv fn pause(ms: u64, halt: Halt) needs { std.sys.Clock, std.sys.Fs } fails { b
 /// Sends one step. Whatever happens, nothing stays pressed when this returns.
 pub fn Desk.perform(mut d: Desk, step: blooddive.Step, o: blooddive.Observation, halt: Halt)
     needs { FdSys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } fails { blooddive.Refusal } {
+    if d.x.is_some() {
+        let x = d.take_x()?
+        let done = try x.perform(step, o, halt)
+        d.put_x(move x)
+        return done?
+    }
     let w = d.take_way()?
     let done = try w.send_step(step, o, halt)
     let deadline = std.sys.Clock.now() + IO_BUDGET_NS

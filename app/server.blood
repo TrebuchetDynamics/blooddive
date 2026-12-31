@@ -5,7 +5,6 @@ priv fn serve(a: McpArgs) -> u8 needs { std.sys.Host, std.os.Libc, blooddive_des
     if a.allow_input && a.sandbox is .None { fail blooddive.Refusal.new(.PermissionDenied, "--allow-input needs --sandbox; BloodDive never controls the desktop you are using") }
     let root = blooddive_desk.root_dir(true)?
     let target: Option<blooddive_desk.Target> = if a.sandbox.is_some() || a.desktop { .Some(target_of(a.sandbox)?) } else { .None }
-    if a.allow_input && target is .Some(t) && !t.facts.takes_input() { fail blooddive_desk.look_only() }
     let label = match a.sandbox { .Some(n) => "sandbox $n", .None => if a.desktop { "the person's desktop" } else { "none" } }
     if !a.allow_input { return serve_loop(root, move target, label, false)? }
     // One controller per sandbox, for as long as this process lives.

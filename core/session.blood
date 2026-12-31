@@ -26,7 +26,7 @@ pub enum Outcome {
     Executing,
     /// The compositor accepted every step.
     Dispatched,
-    /// Stopped early. Steps before `steps_done` were accepted; the next was not sent.
+    /// Stopped early. `steps_done` steps were accepted in full. The next may have begun, and what it pressed was let go.
     Partial,
     /// The compositor failed during a step, so whether it landed is unknown.
     Uncertain,

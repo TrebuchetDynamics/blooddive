@@ -38,6 +38,10 @@ rereads the file between events, at most a few milliseconds apart. `blooddive st
 then waits for the lock that a server holds while anything may be pressed. If the lock is not free
 within a second it kills that server; Sway then removes its virtual devices.
 
+X11 has no such devices: the X server keeps a key pressed when the program that pressed it dies. So
+`blooddive stop` also connects to every i3 sandbox, releases all that is down, and asks whether it is up. A session
+with input does the same when it connects.
+
 ## Window managers
 
 Pixels come from Wayland, or for i3 from X11; where outputs and windows are does not, so each window manager needs its own
@@ -51,14 +55,22 @@ open on, and makes headless outputs inside Hyprland. Its runtime directory appea
 keep a dead program's key pressed; the setting `release_pressed_on_close` makes it send a key-up.
 
 An i3 sandbox (`desk/i3box.blood`) starts Xvfb and then i3. `desk/x11.blood` asks the X server for the pixels of
-the screen and for nothing else. i3 does not say which windows are visible, so `core/i3.blood` works it out from
+the screen, and presses keys and buttons through the XTEST extension. i3 does not say which windows are visible, so `core/i3.blood` works it out from
 workspaces, tabs and fullscreen windows.
+
+i3 and the X server are two programs. After each step BloodDive uses i3's own sync message to wait until i3 has
+handled it; otherwise the check before the next step could still see the old focus. The X server gives a closed
+window's id to the next program, so a window counts as the same only if its process is the same too.
 
 ## Keys
 
 BloodDive brings its own keymap, so the person's layout never matters. It holds every key an agent can name and
 all of ASCII from the start. Other characters are added when needed. GTK 3 ignores a shortcut key, such as Tab,
 that is new in the keymap it received last.
+
+On X11 there is one keyboard for everybody, so BloodDive reads it before every step that types and uses the keys it
+has. A character it lacks goes on a spare key, one no agent can name, and stays there: a slow program looks a key up only when it
+handles it, and would read the wrong character if the key had been put back.
 
 ## Coordinates
 

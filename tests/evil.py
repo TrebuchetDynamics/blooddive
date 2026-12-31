@@ -46,7 +46,7 @@ def x11(c):
         c.sendall(struct.pack("<BxHHH", 1, 11, 0, 0xFFFF) + b"\1" * 100)
     elif trick != "silence":
         c.sendall(hello)
-        c.recv(20, socket.MSG_WAITALL)
+        c.recv(4, socket.MSG_WAITALL)
         while trick == "events":
             c.sendall((b"\x22" + b"\0" * 31) * 4000)
         c.sendall(struct.pack("<BBHII20x", 1, 24, 1, 0xFFFFFFFF, struct.unpack_from("<I", hello, 8 + screen_at + 32)[0]))

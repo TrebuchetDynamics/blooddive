@@ -39,7 +39,7 @@ def first_demo():
             assert other.bad and other.data["code"] == "idempotency_conflict"
 
             fresh = c.observe()
-            box.run("foot")
+            box.fixture() if WM == "i3" else box.run("foot")
             stale = c.act(fresh, click())
             assert stale.bad and stale.data["code"] == "stale_context", stale.data
             time.sleep(0.2)
@@ -208,6 +208,7 @@ def emergency_stop():
                     took = time.monotonic() - t0
                     assert (box.name in out["ended_by_force"]) == freeze, out
                     until(lambda: not app.held(), "release", 1)
+                    assert WM != "i3" or not box.x11().pressed()
                     assert took < (1.5 if freeze else 0.5), took
                     if not freeze:
                         ended = Tool(c.wait(waiting))
@@ -224,6 +225,22 @@ def emergency_stop():
                 assert c.call("desktop_observe").data["code"] == "session_stopped", "a new server ignored the stop"
         finally:
             cli("resume")
+
+
+def let_go_after_a_crash(box, how):
+    """X11 keeps what a killed server pressed. The next stop or session lets go of it."""
+    x = box.x11()
+    time.sleep(0.2)
+    assert x.pressed(), "nothing was left pressed, so this shows nothing"
+    t0 = time.monotonic()
+    if how == "stop":
+        out = json.loads(cli("stop", "--json").stdout)
+        cli("resume")
+        assert box.name not in out["ended_by_force"] and out["release_not_confirmed"] == [], out
+    else:
+        with box.client("--allow-input") as c:
+            c.observe()
+    assert not x.pressed() and time.monotonic() - t0 < 1, x.pressed()
 
 
 @test
@@ -253,6 +270,9 @@ def stuck_key():
                         cli("resume")
                     else:
                         c.p.kill()
+                        c.p.wait()
+                        if WM == "i3":
+                            let_go_after_a_crash(box, "stop")
                     # Losing the keyboard is not enough: a program may keep repeating a key it saw go down.
                     until(lambda: not app.events("key")[-1]["down"], f"a key-up after {end}", 1)
         finally:
@@ -274,9 +294,12 @@ def lost_agent_and_lost_server():
                 if kill:
                     c.p.kill()
                     c.p.wait()
+                    if WM == "i3":
+                        let_go_after_a_crash(box, "new session")
                 else:
                     assert c.close() == 0
                 until(lambda: not app.held(), "release", 1)
+                assert WM != "i3" or not box.x11().pressed()
 
 
 @test
@@ -442,7 +465,7 @@ def compositor_hangs():
     """A frozen compositor costs one deadline, never the session's ability to stop."""
     with Sandbox() as box:
         box.fixture()
-        with box.client(*INPUT) as c:
+        with box.client("--allow-input") as c:
             for comm in {"sway": ["sway"], "hyprland": ["Hyprland"], "i3": ["i3", "Xvfb"]}[WM]:
                 c.observe()
                 wm = box.one(comm)
@@ -499,7 +522,7 @@ def hostile_compositor():
         with Sandbox("--share", str(ROOT / "tests")) as box:
             cli("sandbox", "run", "--name", box.name, "--", "/usr/bin/python3", str(ROOT / "tests/evil.py"), trick)
             until((box.dir / "run/ready").exists, trick)
-            with box.client(*INPUT) as c:
+            with box.client("--allow-input") as c:
                 t0 = time.monotonic()
                 got = c.call("desktop_observe")
                 took = time.monotonic() - t0
@@ -747,7 +770,7 @@ def swapped_socket():
         for mine, theirs in ((box.screen, other.screen), (box.socket, other.socket)):
             cli("sandbox", "run", "--name", box.name, "--", "ln", "-sf", str(theirs), str(mine))
             until(mine.is_symlink, "the link")
-            with box.client(*INPUT) as c:
+            with box.client("--allow-input") as c:
                 assert c.call("desktop_observe").data["code"] == "desktop_lost"
         done = cli("sandbox", "run", "--name", box.name, "--", "touch", str(proof), ok=False)
         assert done.returncode == 1 and "[desktop_lost]" in done.stderr, done
@@ -798,7 +821,7 @@ def tell_i3(box, words):
 
 @test
 def looks_at_i3():
-    """An i3 sandbox shows its real pixels and windows, and takes no input."""
+    """An i3 sandbox shows its real pixels and windows."""
     for args in (["--scale", "2"], ["--transform", "90"], ["--outputs", "2"]):
         assert "[invalid_argument]" in cli("sandbox", "start", "--wm", "i3", *args, ok=False).stderr
     with Sandbox("--size", "1366x768", wm="i3") as box:
@@ -825,8 +848,6 @@ def looks_at_i3():
             assert [(w["visible"], w["focused"], w["workspace"]) for w in box.windows()] == [(False, False, "2")] * 2
             seen = c.observe()
             assert seen.data["windows"] == [] and seen.picture().at(*PATCH) == (0, 0, 0)
-        done = cli("mcp", "--sandbox", box.name, "--allow-input", ok=False)
-        assert done.returncode == 1 and "[unsupported_capability]" in done.stderr and not done.stdout, done
         checks = {c["name"]: c["ok"] for c in json.loads(cli("doctor", "--sandbox", box.name, "--json").stdout)["checks"]}
         assert checks["Xvfb"] and checks["i3"] and checks[f"sandbox {box.name}"] and "zwlr_screencopy_manager_v1" not in checks, checks
         # The sandbox ends with either program, so none is left half alive.
@@ -837,6 +858,136 @@ def looks_at_i3():
             os.kill(box.one(comm), signal.SIGKILL)
             until(lambda: not os.path.exists(f"/proc/{box.init}"), f"the sandbox's end without {comm}")
             assert c.call("desktop_observe").data["code"] in ("desktop_lost", "no_desktop")
+
+
+@test
+def types_in_i3():
+    """Under i3 a program gets exactly the text asked for, and a wrong character is refused rather than typed."""
+    def typed(c, app, text):
+        old = len(app.text())
+        got = c.act(c.observe(), {"action": "type", "text": text}, return_observation=False)
+        assert not got.bad, got.data
+        until(lambda: len(app.text()) >= old + len(text), text, 15)
+        assert app.text()[old:] == text, app.text()[old:]
+
+    with Sandbox(wm="i3") as box:
+        app = box.fixture()
+        x = box.x11()
+        with box.client("--allow-input") as c:
+            assert not c.act(c.observe(), click(), return_observation=False).bad
+            usual = {code: syms for code, syms in x.keyboard().items() if 0x20 <= syms[0] < 0x7F or 0xFF50 <= syms[0] <= 0xFF57 or 0xFFBE <= syms[0] <= 0xFFC9 or syms[0] in (0xFF08, 0xFF09, 0xFF0D, 0xFF1B, 0xFF63, 0xFF67, 0xFFFF)}
+            typed(c, app, "Grüße, 世界 🙂")
+            typed(c, app, "".join(map(chr, range(0x20, 0x7F))))
+            typed(c, app, "".join(chr(0x4E00 + i) for i in range(120)))
+            typed(c, app, "".join(chr(0x5E00 + i) for i in range(120)) + "ÜüẞßÉé")
+            assert {code: x.keyboard()[code] for code in usual} == usual, "a key an agent can name was changed"
+            many = c.act(c.observe(), {"action": "type", "text": "".join(chr(0x6E00 + i) for i in range(250))})
+            assert many.data["receipt"]["stopped_by"]["code"] == "unsupported_capability", many.data
+            old = len(app.events("key"))
+            assert not c.act(c.observe(), *[{"action": "key", "keys": k} for k in ("tab", "ctrl+a", "ctrl+shift+t", "alt+left", "super+plus", "f5")]).bad
+            keys = [e for e in app.events("key")[old:] if e["down"] and x.keyboard()[e["code"]][0] not in (0xFFE1, 0xFFE3, 0xFFE9, 0xFFEB)]
+            assert [(hex(x.keyboard()[e["code"]][e["state"] & 1]), e["state"]) for e in keys] == [
+                ("0xff09", 0), ("0x61", 4), ("0x54", 5), ("0xff51", 8), ("0x2b", 65), ("0xffc2", 0)], keys
+
+            # A modifier some program locked, or a switched layout, would change every character.
+            x.send(100, 1, struct.pack("<BBxxIIII", 38, 4, 0x61, 0x41, 0x6C6, 0x6E6))  # The A key gets a second, Cyrillic layout.
+            for lock in (dict(modifiers=2), dict(group=1), dict(modifiers=1)):
+                x.lock(**lock)
+                old = len(app.events("key"))
+                for step in ({"action": "type", "text": "a"}, {"action": "key", "keys": "a"}):
+                    got = c.act(c.observe(), step, return_observation=False)
+                    assert got.bad and got.data["receipt"]["stopped_by"]["code"] == "unsupported_capability", (lock, got.data)
+                assert len(app.events("key")) == old, lock
+            x.lock()
+            typed(c, app, "fine")
+        assert not x.pressed()
+    # A program that looks at its keys late still reads the characters that were typed.
+    with Sandbox(wm="i3") as box:
+        app = box.fixture(None, "0.01")
+        with box.client("--allow-input") as c:
+            typed(c, app, "Größe 世界 " * 4)
+
+
+@contextlib.contextmanager
+def starved(pid):
+    """Leaves a process only what a busy one spares of a single processor, so that it loses races it usually wins."""
+    cpu = {min(os.sched_getaffinity(0))}
+    busy = subprocess.Popen([sys.executable, "-c", "import time\nwhile time.monotonic() < %f: pass" % (time.monotonic() + 30)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            preexec_fn=lambda: os.sched_setaffinity(0, cpu))
+    try:
+        os.sched_setaffinity(pid, cpu)
+        os.sched_setscheduler(pid, os.SCHED_IDLE, os.sched_param(0))
+        yield
+    finally:
+        busy.terminate()
+        busy.wait()
+
+
+@test
+def i3_keeps_up():
+    """Input goes to the window the agent saw: the check waits for i3, and knows a window from its successor."""
+    with Sandbox(wm="i3") as box:
+        apps = [box.fixture(), box.fixture()]
+        with box.client("--allow-input") as c, starved(box.one("i3")):
+            for n in range(20):
+                seen = c.observe()
+                there = next(w["area"] for w in seen.data["windows"] if not w["focused"])
+                got = c.act(seen, click({"x": there["x"] + 20, "y": there["y"] + 20}), {"action": "type", "text": "a"}, return_observation=False)
+                why = got.data["receipt"]
+                assert why["outcome"] == "partial" and why["steps_done"] == 1 and why["stopped_by"]["code"] == "stale_context", (n, got.data)
+            assert not apps[0].text() + apps[1].text()
+    with Sandbox(wm="i3") as box:
+        ids, reused = [], False
+        while not reused and len(ids) < 20:  # X usually gives the next window the same number, but not always.
+            box.fixture()
+            ids.append(box.windows()[0]["id"])
+            reused = len({i & 0xFFFFFFFF for i in ids}) < len(ids)
+            for p in box.processes():
+                with contextlib.suppress(OSError):
+                    if b"xwindow" in pathlib.Path(f"/proc/{p}/cmdline").read_bytes():
+                        os.kill(p, signal.SIGKILL)
+            until(lambda: not box.windows(), "the window to close")
+        assert reused and len(set(ids)) == len(ids), ids
+
+
+@test
+def stop_with_a_frozen_x_server():
+    """A stop never claims a release that the X server did not confirm, and is not held up by it."""
+    with Sandbox(wm="i3") as box, Sandbox(wm="i3") as other:
+        app, x, y = box.fixture(), box.x11(), other.x11()
+        y.fake(2, 38)
+        y.fake(4, 1)
+        assert y.pressed() == {("key", 38), ("button", 1)}
+        x.fake(4, 1)
+        server = box.one("Xvfb")
+        try:
+            os.kill(server, signal.SIGSTOP)
+            t0 = time.monotonic()
+            done = cli("stop", "--json", ok=False)
+            assert time.monotonic() - t0 < 1.5
+            assert done.returncode == 1 and json.loads(done.stdout)["release_not_confirmed"] == [box.name], done
+            assert not y.pressed(), "a frozen sandbox kept another one from letting go"
+            assert box.name in cli("stop", ok=False).stdout
+            os.kill(server, signal.SIGCONT)
+            assert json.loads(cli("stop", "--json").stdout)["release_not_confirmed"] == []
+            assert not x.pressed()
+        finally:
+            with contextlib.suppress(OSError):
+                os.kill(server, signal.SIGCONT)
+            cli("resume")
+        # With i3 frozen nobody can tell where a key would go, so the click is uncertain and nothing follows it.
+        with box.client("--allow-input") as c:
+            seen, wm = c.observe(), box.one("i3")
+            try:
+                os.kill(wm, signal.SIGSTOP)
+                got = c.act(seen, click(), {"action": "type", "text": "a"}, return_observation=False)
+                assert got.bad and got.data["code" if "code" in got.data else "receipt"], got.data
+            finally:
+                os.kill(wm, signal.SIGCONT)
+            assert not app.text()
+            until(lambda: not x.pressed(), "the release")
+            fresh = c.observe()
+            assert not c.act(fresh, click(), return_observation=False).bad
 
 
 @test
