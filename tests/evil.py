@@ -1,9 +1,10 @@
 """Runs inside a sandbox and replaces one of its compositor's sockets with a hostile one."""
-import json, os, socket, struct, sys, threading
+import glob, json, os, socket, struct, sys, threading
 
 trick, run = sys.argv[1], os.environ["XDG_RUNTIME_DIR"]
-fake_sway = trick in ("huge", "many", "junk")
-path = f"{run}/{'sway.sock' if fake_sway else 'wayland-1'}"
+fake_wm = trick in ("huge", "many", "junk")
+hypr = glob.glob(f"{run}/hypr/*/.socket.sock")
+path = f"{run}/wayland-1" if not fake_wm else hypr[0] if hypr else f"{run}/sway.sock"
 
 
 def event(obj, opcode, body):
@@ -40,9 +41,18 @@ def sway(c):
         c.sendall(b"i3-ipc" + struct.pack("<II", len(body), kind) + body)
 
 
+def hyprland(c):
+    ask = c.recv(99)
+    size = [9 * 10**18 if trick == "huge" else 100, 100]
+    window = {"address": "0x1", "mapped": True, "at": [0, 0], "size": size, "monitor": 0}
+    rows = [{"id": 0, "name": "HEADLESS-1", "width": 1280, "height": 720, "scale": 1, "focused": True}] if ask == b"j/monitors" else [window] * (60_000 if trick == "many" else 1)
+    c.sendall(b"\xff" * 5000 if trick == "junk" else json.dumps(rows).encode())
+    c.close()
+
+
 def serve(c):
     try:
-        (sway if fake_sway else wayland)(c)
+        (wayland if not fake_wm else hyprland if hypr else sway)(c)
     except OSError:
         pass
 

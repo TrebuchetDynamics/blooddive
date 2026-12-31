@@ -3,7 +3,7 @@
 ```sh
 scripts/bootstrap   # the pinned compiler, into .toolchain/
 scripts/check       # everything that must pass; about ten seconds after the first build
-scripts/check-arch  # the same on Arch Linux, in a podman or docker container
+scripts/check-arch  # the same on Arch Linux, in a podman or docker container; with a graphics card also in Hyprland
 ```
 
 The tests need `sway`, `bubblewrap`, `foot`, `grim` and Python 3.11. Each one starts its own sandbox

@@ -1,7 +1,7 @@
 # Architecture
 
 ```
-agent ── MCP over stdio ── app ── desk ── Sway in a bwrap sandbox
+agent ── MCP over stdio ── app ── desk ── Sway or Hyprland in a bwrap sandbox
                             │      │
                             └─ core ┘   (rules; no access to anything)
 ```
@@ -38,7 +38,13 @@ within a second it kills that server; Sway then removes its virtual devices.
 
 Pixels come from Wayland; where outputs and windows are does not, so each window manager needs its own
 source. `Facts` in `desk/desk.blood` names it, a parser in `core` turns its replies into a `Snapshot`,
-and nothing above `Desk.snapshot` knows the difference. Hyprland is read-only: sandboxes run Sway.
+and nothing above `Desk.snapshot` knows the difference. A person's own
+Hyprland is only ever asked questions.
+
+A Hyprland sandbox (`desk/hyprbox.blood`) starts headless labwc, because Hyprland needs a display to
+open on, and makes headless outputs inside Hyprland. Its runtime directory appears a second time at
+`/run/bd`, because Hyprland's socket name is long and a socket path holds 107 characters. Hyprland would
+keep a dead program's key pressed; the setting `release_pressed_on_close` makes it send a key-up.
 
 ## Coordinates
 

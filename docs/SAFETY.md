@@ -1,6 +1,7 @@
 # Safety
 
 Each rule below names the test that checks it, in `tests/e2e.py` unless it says otherwise.
+`scripts/check-arch` runs them in Hyprland sandboxes too when it has a graphics card.
 
 | Rule | Test |
 | --- | --- |
@@ -12,11 +13,12 @@ Each rule below names the test that checks it, in `tests/e2e.py` unless it says 
 | One request id runs at most once | `first_demo`; `core/order_tests.blood` tries every order of 6 events |
 | `session_stop`, a cancel and `blooddive stop` end a running action within half a second and nothing stays pressed | `cancel_and_stop_mid_action`, `emergency_stop` |
 | `blooddive stop` works when the server is frozen, by ending it | `emergency_stop` |
-| Losing the agent or the server leaves nothing pressed | `lost_agent_and_lost_server` |
+| Losing the agent or the server leaves nothing pressed | `lost_agent_and_lost_server`, `stuck_key` |
+| A Sway sandbox sees no graphics card; a Hyprland one sees one render device and no `card*` | `sandbox_walls` |
 | A frozen or dead compositor gives a refusal within a deadline | `compositor_hangs`, `compositor_dies` |
 | A sandboxed program that poses as the compositor gets a refusal within a deadline, and bounded memory | `hostile_compositor` |
 | A program that poses as Hyprland gets the same | `hostile_hyprland` |
-| BloodDive sends Hyprland two questions, about outputs and windows, and never a command | `looks_at_hyprland` |
+| BloodDive sends your own Hyprland two questions, about outputs and windows, and never a command | `looks_at_hyprland` |
 | While Hyprland asks you to allow a capture, there is a refusal and no picture | `tests/hyprland.py` |
 | A sandbox reaches no network and none of your abstract sockets | `no_host_network` |
 | Ending a sandbox removes its files, follows no links and cannot be blocked | `sandbox_walls`, `stubborn_files` |
@@ -37,6 +39,11 @@ Each rule below names the test that checks it, in `tests/e2e.py` unless it says 
 - **A sandbox is a namespace, not a virtual machine.** It shares your kernel, and it can read
   system files that any program of yours can read outside `/home`, `/root`, `/run`, `/mnt`,
   `/media` and `/tmp`, such as `/etc`, `/var`, `/opt` and `/srv`.
+- **A Hyprland sandbox has weaker walls than a Sway one.** Hyprland cannot draw without a graphics card,
+  so programs inside can use one `/dev/dri/renderD*` device. A fault in your card's driver, or in how it
+  keeps programs' memory apart, could let them out or let them read what others draw. They can also
+  slow your desktop down or make the card reset. Use `--wm sway`, the default, for programs you do not
+  trust.
 - **`/mnt`, `/media` or `/root` created while a sandbox runs is not hidden from it.** Only those that
   existed when it started are. Arch has no `/media`; restart the sandbox if you make one.
 - **Text on the screen can try to instruct the agent.** The server tells the agent to treat it as
@@ -50,6 +57,6 @@ Each rule below names the test that checks it, in `tests/e2e.py` unless it says 
 
 BloodDive writes no pictures, typed text or window titles to disk, and it has no telemetry. The last
 picture and the session's requests, typed text included, stay in memory until the session ends, to
-report what changed and to recognise repeats. While a sandbox runs, its Sway log is in
+report what changed and to recognise repeats. While a sandbox runs, its window manager's log is in
 `$XDG_RUNTIME_DIR/blooddive/NAME/`; ending the sandbox deletes it. Window titles are dropped as soon
 as the window manager answers. What the agent does with a picture is up to the agent.
