@@ -6,3 +6,5 @@ First working version: disposable Sway desktops, native Wayland capture, pointer
 in sandboxes, an MCP server with four tools, and an emergency stop.
 
 Sandboxes start on Arch Linux, which has no `/media`.
+
+`--desktop`, `screenshot`, `windows`, `outputs` and `doctor` also work on Hyprland.

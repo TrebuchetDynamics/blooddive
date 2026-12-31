@@ -15,7 +15,7 @@ pub fn Sway.peer(s: Sway) -> std.os.UnixPeer needs { std.os.Libc } fails { blood
 }
 
 /// One request and its reply. A connection that failed once is out of step and must be closed.
-pub fn Sway.ask(mut s: Sway, ask: blooddive.SwayAsk, payload: str, deadline_ns: u64) -> str
+pub fn Sway.ask(s: Sway, ask: blooddive.SwayAsk, payload: str, deadline_ns: u64) -> str
     needs { std.os.Libc, std.sys.Clock, std.sys.Net } fails { blooddive.Refusal } {
     send_all(s.fd, blooddive.sway_frame(ask, payload), deadline_ns)?
     let head = std.bytes.Bytes.new()
@@ -26,7 +26,7 @@ pub fn Sway.ask(mut s: Sway, ask: blooddive.SwayAsk, payload: str, deadline_ns: 
     body.to_str() catch { _ => fail lost("Sway's reply is not UTF-8") }
 }
 
-pub fn Sway.snapshot(mut s: Sway, deadline_ns: u64) -> blooddive.Snapshot
+pub fn Sway.snapshot(s: Sway, deadline_ns: u64) -> blooddive.Snapshot
     needs { std.os.Libc, std.sys.Clock, std.sys.Net } fails { blooddive.Refusal } {
     let outputs = blooddive.parse_outputs(s.ask(.GetOutputs, "", deadline_ns)?)?
     let windows = blooddive.parse_tree(s.ask(.GetTree, "", deadline_ns)?)?

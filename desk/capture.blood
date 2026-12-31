@@ -96,7 +96,7 @@ pub fn Screen.capture(mut s: Screen, mut w: Wayland, output: blooddive.Output, c
     let offer: Option<(blooddive.FrameLayout, u32)> = .None
     let inverted = false
     loop {
-        let .Some(m) = w.event(deadline_ns)? else { fail blooddive.Refusal.new(.DeadlineExceeded, "the compositor did not deliver a frame in time") }
+        let .Some(m) = w.event(deadline_ns)? else { fail blooddive.Refusal.new(.DeadlineExceeded, "the compositor did not deliver a picture in time; if it is asking whether to allow screen capture, answer it and try again") }
         if m.object != frame { continue }
         match m.opcode {
             // buffer: a shared-memory layout the compositor can fill

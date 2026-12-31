@@ -268,3 +268,53 @@ test "absurd numbers and crowds from Sway are refused, not calculated with" {
     let far = "[{\"name\":\"A\",\"active\":true,\"rect\":{\"x\":-9000000000000000000},\"current_mode\":{\"width\":10,\"height\":10}}]"
     assert (try parse_outputs(far)) is .Err(Refusal { code: .DesktopLost, .. })
 }
+
+priv const HYPR_MONITOR: str = "\"id\":1,\"name\":\"DP-1\",\"width\":800,\"height\":640,\"x\":800,\"y\":-10,\"scale\":1.25,\"focused\":true,\"mirrorOf\":\"none\""
+
+test "Hyprland's replies lose titles and keep structure" {
+    // As Hyprland 0.57.2 writes them, shortened.
+    let monitors = "[{$HYPR_MONITOR,\"transform\":1,\"activeWorkspace\":{\"address\":\"2\",\"id\":2,\"type\":\"normal\",\"name\":\"2\"},\"specialWorkspace\":{\"address\":\"\",\"type\":\"\",\"name\":\"\"}}]"
+    let clients = "["
+    for w in [(0u64, 2u64, "true"), (1, 3, "true"), (2, 2, "false")] {
+        let (n, space, seen) = w
+        clients.push("${if n > 0 { "," } else { "" }}{\"address\":\"0x5a0b51e85d40\",\"mapped\":true,\"hidden\":false,\"visible\":$seen,\"at\":[800,-10],\"size\":[512,640],\"workspace\":{\"address\":\"$space\",\"id\":$space,\"type\":\"normal\",\"name\":\"$space\"},\"floating\":false,\"monitor\":1,\"class\":\"foot\",\"title\":\"my secret title\",\"initialTitle\":\"secret\",\"pid\":7,\"pinned\":false,\"fullscreen\":0,\"focusHistoryID\":$n,\"stableId\":\"1800000$n\"}")
+    }
+    clients.push("]")
+    let s = parse_hyprland(monitors, clients)?
+    assert !"$s".contains("secret")
+    assert s.outputs.len() == 1 && s.windows.len() == 3
+    assert s.outputs[0].raster == Raster { w: 640, h: 800 } && s.outputs[0].logical == Box2 { x: 800, y: -10, width: 512, height: 640 }
+    assert s.outputs[0].scale_milli == 1250 && s.outputs[0].turn is .Normal && s.outputs[0].workspace == "2"
+    assert s.windows[0].id == 0x18000000 && s.windows[0].output == "DP-1" && s.windows[0].visible && s.windows[0].focused
+    assert !s.windows[1].visible && !s.windows[2].visible
+    // 0.56 has no workspace address and leaves the turning to the client.
+    let old = "[{$HYPR_MONITOR,\"transform\":2,\"activeWorkspace\":{\"id\":2,\"name\":\"2\"}}]"
+    assert parse_hyprland(old, "[]")?.outputs[0].turn is .R180
+    let mirrored = "[{$HYPR_MONITOR,\"transform\":5}]"
+    assert parse_hyprland(mirrored, "[]")?.outputs.len() == 0
+}
+
+test "the last window used has no focus once an empty workspace is shown" {
+    let clients = "[{\"address\":\"0x1\",\"mapped\":true,\"at\":[0,0],\"size\":[9,9],\"workspace\":{\"id\":1,\"name\":\"1\"},\"monitor\":1,\"focusHistoryID\":0}]"
+    let on = parse_hyprland("[{$HYPR_MONITOR,\"activeWorkspace\":{\"id\":1,\"name\":\"1\"}}]", clients)?
+    assert on.windows[0].focused && on.windows[0].visible
+    let off = parse_hyprland("[{$HYPR_MONITOR,\"activeWorkspace\":{\"id\":7,\"name\":\"7\"}}]", clients)?
+    assert !off.windows[0].focused && !off.windows[0].visible
+    let special = parse_hyprland("[{$HYPR_MONITOR,\"activeWorkspace\":{\"id\":7,\"name\":\"7\"},\"specialWorkspace\":{\"id\":1,\"name\":\"1\"}}]", clients)?
+    assert special.windows[0].visible
+}
+
+test "absurd numbers and crowds from Hyprland are refused, not calculated with" {
+    let bad = [
+        "{\"address\":\"0x1\",\"mapped\":true,\"at\":[0,0],\"size\":[9000000000000000000,1]}",
+        "{\"address\":\"0x1\",\"mapped\":true,\"at\":[0],\"size\":[1,1]}",
+        "{\"address\":\"0xzz\",\"mapped\":true,\"at\":[0,0],\"size\":[1,1]}",
+        "{\"address\":\"0x11112222333344445\",\"mapped\":true,\"at\":[0,0],\"size\":[1,1]}",
+    ]
+    for b in bad { assert (try parse_hyprland("[{$HYPR_MONITOR}]", "[$b]")) is .Err(Refusal { code: .DesktopLost, .. }) }
+    let crowd = ""
+    for i in 0..MAX_WINDOWS + 1 { crowd.push("${if i > 0 { "," } else { "" }}{\"address\":\"0x1\"}") }
+    assert (try parse_hyprland("[]", "[$crowd]")) is .Err(Refusal { code: .DesktopLost, .. })
+    assert (try parse_hyprland("unknown request", "[]")) is .Err(Refusal { code: .DesktopLost, .. })
+    assert (try parse_hyprland("", "")) is .Err(Refusal { code: .DesktopLost, .. })
+}

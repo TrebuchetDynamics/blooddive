@@ -107,6 +107,11 @@ pub fn Turn.from_sway(name: str) -> Option<Turn> {
     }
 }
 
+/// Reads the number Hyprland uses, which is Wayland's own.
+pub fn Turn.from_wayland(n: i64) -> Option<Turn> {
+    match n { 0 => .Some(.Normal), 1 => .Some(.R90), 2 => .Some(.R180), 3 => .Some(.R270), _ => .None }
+}
+
 pub fn Turn.swaps_sides(t: Turn) -> bool { t is .R90 | .R270 }
 
 /// The upright size of a buffer of size `b`.

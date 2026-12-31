@@ -103,7 +103,7 @@ pub fn Sandbox.list() -> Vec<Sandbox> needs { std.sys.Env, std.sys.Fs } fails { 
 
 pub fn Sandbox.target(s: Sandbox) -> Target needs { std.sys.Env, std.sys.Fs } fails { blooddive.Refusal } {
     let run = "${Sandbox.dir(s.name)?}/run"
-    Target { wayland: "$run/wayland-1", sway: "$run/sway.sock", sandbox: .Some(s.clone()) }
+    Target { wayland: "$run/wayland-1", facts: .Sway { path: "$run/sway.sock" }, sandbox: .Some(s.clone()) }
 }
 
 priv fn sway_config(p: SandboxPlan) -> str {
@@ -240,7 +240,7 @@ priv fn launch(p: SandboxPlan, dir: str) -> Sandbox
 
 /// Sway answers on both sockets, from inside this sandbox.
 priv fn answers(s: Sandbox, run: str) -> bool needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } {
-    let t = Target { wayland: "$run/wayland-1", sway: "$run/sway.sock", sandbox: .Some(s.clone()) }
+    let t = Target { wayland: "$run/wayland-1", facts: .Sway { path: "$run/sway.sock" }, sandbox: .Some(s.clone()) }
     match try Desk.open(t) { .Ok(d) => { Desk.close(move d); true }, .Err(_) => false }
 }
 

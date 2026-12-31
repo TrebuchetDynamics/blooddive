@@ -1,15 +1,18 @@
 # Status
 
-**Early prototype**, 2026-12-30. The see, click and verify path works end to end in sandboxes.
+**Early prototype**, 2026-12-31. The see, click and verify path works end to end in sandboxes.
 
 ## Tested
 
 On Ubuntu 24.04.5, kernel 7.0, Sway 1.9 with software rendering, x86_64:
 
-- 24 core tests and 21 end-to-end tests. The end-to-end client is Python, so protocol and pixels are
+- 27 core tests and 23 end-to-end tests. The end-to-end client is Python, so protocol and pixels are
   checked by code that shares nothing with BloodDive.
 - The same tests on Arch Linux (2026-12-31, Sway 1.12, bubblewrap 0.13.1, Clang 23.1.7), as a normal
   user in a podman container on that Ubuntu machine: `scripts/check-arch`.
+- Looking at Hyprland 0.57.2 with a graphics card, inside headless labwc in that container:
+  `tests/hyprland.py`. Pictures equal `grim`'s on every pixel in all four rotations and at scales 1,
+  1.25 and 1.5. CI has no graphics card, so it tests with a stand-in for Hyprland and skips this.
 - OpenCode 1.19.6 and 2.7.0 through `tests/opencode.py`: discovery, tool calls, the picture arriving
   in the model's input, one real click, and the picture after it. The model was a script.
 - MCP versions 2025-06-18, 2025-11-25 and 2026-07-28.
@@ -18,9 +21,10 @@ On Ubuntu 24.04.5, kernel 7.0, Sway 1.9 with software rendering, x86_64:
 
 - A real vision model using it.
 - Claude Code and Codex. `connect` prints their settings; only the format was checked.
+- Hyprland 0.55 and 0.56. They store turned captures differently; that was read in their source.
 - Arch or Omarchy installed on a real machine, and `scripts/check-arch` with docker.
 - Ubuntu 26.04 and Sway 1.11, ARM, a graphics card, or a physical screen.
-- `--desktop` on a person's real session. It was tested by posing a sandbox as one.
+- `--desktop` on a person's real session. It was tested on private Sway and Hyprland desktops.
 - Sessions longer than a minute. `tests/soak.py` clicks without pause for 40 seconds: 246 clicks, each
   received once, with no growth in open files.
 
@@ -32,6 +36,7 @@ On Ubuntu 24.04.5, kernel 7.0, Sway 1.9 with software rendering, x86_64:
 - Capture needs `zwlr_screencopy_manager_v1`. The newer `ext-image-copy-capture` is not used.
 - A session refuses new actions after 4,096 of them, because forgetting an old request could let a
   repeat click twice.
+- On Hyprland, a program or bar that takes the keyboard without being a window is not reported.
 - Sway may draw the pointer into a picture that did not ask for it.
 - Restarting a sandbox ends its agent session.
 

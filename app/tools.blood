@@ -27,7 +27,7 @@ priv const OBSERVE_SCHEMA: str = r#"{"type":"object","additionalProperties":fals
 "max_height":{"type":"integer","minimum":1,"maximum":4096,"default":1280},
 "format":{"type":"string","enum":["png","jpeg"],"default":"png"},
 "quality":{"type":"integer","minimum":1,"maximum":100,"default":85,"description":"JPEG only."},
-"cursor":{"type":"boolean","default":false,"description":"Ask for the pointer in the picture. Sway may draw it even when this is false."}}}"#
+"cursor":{"type":"boolean","default":false,"description":"Ask for the pointer in the picture. The window manager may draw it even when this is false."}}}"#
 
 priv const ACT_SCHEMA: str = r#"{"type":"object","additionalProperties":false,"required":["request_id","observation_id","steps"],"properties":{
 "request_id":{"type":"string","minLength":1,"maxLength":64,"description":"A new id for each new action. Repeating an id returns the first result and does nothing."},

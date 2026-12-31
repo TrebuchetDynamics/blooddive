@@ -7,12 +7,16 @@ image=docker.io/library/archlinux:latest
 if [ "${1:-}" != --inside ]; then
   root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
   tool=${CONTAINER:-$(command -v podman || command -v docker)} || { echo "install podman or docker" >&2; exit 1; }
+  # tests/hyprland.py needs a graphics card, so pass the first one this user may use.
+  card=; for n in /dev/dri/renderD*; do [ -z "$card" ] && [ -r "$n" ] && [ -w "$n" ] && card="--device=$n"; done || :
   # bwrap makes namespaces and mounts /proc, which a container's default limits forbid.
   exec "$tool" run --rm --security-opt unmask=ALL --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
-    -v "$root:/src:ro" "$image" sh /src/scripts/check-arch --inside
+    ${card:+"$card"} -v "$root:/src:ro" "$image" sh /src/scripts/check-arch --inside
 fi
 
-pacman -Syu --noconfirm --noprogressbar --needed git clang lld sway bubblewrap foot grim python ttf-dejavu >/tmp/pacman.log 2>&1 || { tail -30 /tmp/pacman.log; exit 1; }
+live=; [ ! -d /dev/dri ] || live="hyprland labwc mesa"
+# shellcheck disable=SC2086 # $live is a list
+pacman -Syu --noconfirm --noprogressbar --needed git clang lld sway bubblewrap foot grim python ttf-dejavu $live >/tmp/pacman.log 2>&1 || { tail -30 /tmp/pacman.log; exit 1; }
 pacman -Q sway bubblewrap clang glibc
 [ ! -e /media ] || { echo "this image has /media, so it cannot show that a sandbox starts without it" >&2; exit 1; }
 
@@ -24,6 +28,9 @@ as_tester() { runuser -u tester -- env HOME=/home/tester XDG_RUNTIME_DIR=/run/us
 cd /home/tester/blooddive
 as_tester scripts/bootstrap
 as_tester scripts/check
+
+echo "with a real Hyprland:"
+as_tester python3 tests/hyprland.py || { [ $? = 77 ] || exit 1; }
 
 echo "with a file in /media:"
 mkdir /media && echo secret >/media/secret

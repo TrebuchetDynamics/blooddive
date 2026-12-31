@@ -3,7 +3,7 @@
 
 Usage: tests/e2e.py [NAME ...]
 """
-import concurrent.futures, errno, json, os, signal, socket, subprocess, sys, tempfile, time
+import concurrent.futures, contextlib, errno, json, os, pathlib, signal, socket, subprocess, sys, tempfile, threading, time
 from kit import *
 
 TESTS = []
@@ -403,6 +403,103 @@ def hostile_compositor():
                 got = c.call("desktop_observe")
                 took = time.monotonic() - t0
                 assert got.bad and got.data["code"] in codes and took < 5, (trick, got.data, took)
+                peak = int(next(l for l in open(f"/proc/{c.p.pid}/status") if l.startswith("VmHWM")).split()[1])
+                assert peak < 300_000, f"{trick}: {peak} KB"
+                assert c.close(5) == 0
+
+
+class FakeHyprland:
+    """Answers as Hyprland does, or as `reply` does, for a desktop whose pixels a sandbox draws."""
+
+    def __init__(self, box, reply=None):
+        self.asked, self.reply = [], reply or self.honest
+        d = pathlib.Path(os.environ["XDG_RUNTIME_DIR"]) / "hypr/fake"
+        d.mkdir(parents=True, exist_ok=True)
+        path = d / ".socket.sock"
+        path.unlink(missing_ok=True)
+        self.env = {**ENV, "HYPRLAND_INSTANCE_SIGNATURE": "fake", "WAYLAND_DISPLAY": str(box.dir / "run/wayland-1")}
+        self.s = socket.socket(socket.AF_UNIX)
+        self.s.bind(str(path))
+        self.s.listen(8)
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def honest(self, c, ask):
+        space = {"address": "1", "id": 1, "type": "normal", "name": "1"}
+        c.sendall(json.dumps({
+            b"j/monitors": [{"id": 0, "name": "HEADLESS-1", "width": 1280, "height": 720, "x": 0, "y": 0, "scale": 1, "transform": 0, "focused": True, "activeWorkspace": space}],
+            b"j/clients": [{"address": "0xabc", "stableId": "1f", "mapped": True, "hidden": False, "visible": True, "at": [0, 0], "size": [1280, 720], "workspace": space, "monitor": 0, "class": "it", "title": "secret", "focusHistoryID": 0}],
+        }[ask]).encode())
+
+    def serve(self):
+        with contextlib.suppress(OSError):
+            while True:
+                threading.Thread(target=self.one, args=(self.s.accept()[0],), daemon=True).start()
+
+    def one(self, c):
+        with c, contextlib.suppress(OSError):
+            self.asked.append(c.recv(4096))
+            self.reply(c, self.asked[-1])
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.s.close()
+
+
+@test
+def looks_at_hyprland():
+    """Every way to look works from Hyprland's facts, asking only the two harmless questions."""
+    with Sandbox() as box, FakeHyprland(box) as hypr:
+        app = box.fixture()
+        def ask(*args):
+            return subprocess.run([BIN, *args], env=hypr.env, capture_output=True, text=True, timeout=20)
+        assert "Hyprland and Wayland answer" in ask("doctor").stdout
+        assert json.loads(ask("outputs", "--json").stdout)[0]["name"] == "HEADLESS-1"
+        (w,) = json.loads(ask("windows", "--json").stdout)
+        assert w["app_id"] == "it" and w["id"] == 0x1f and "secret" not in str(w)
+        shot = box.dir / "shot.png"
+        assert ask("screenshot", str(shot)).returncode == 0
+        assert Picture(shot.read_bytes()).at(*PATCH) == app.marker
+        shot.unlink()
+        with Client("--desktop", env=hypr.env) as c:
+            seen = c.observe()
+            assert seen.picture().at(*PATCH) == app.marker and seen.data["windows"][0]["focused"]
+            assert c.act(seen, click()).data["code"] == "permission_denied"
+        assert set(hypr.asked) == {b"j/monitors", b"j/clients"}, set(hypr.asked)
+        for change in ({"SWAYSOCK": "/x"}, {"HYPRLAND_INSTANCE_SIGNATURE": ""}, {"HYPRLAND_INSTANCE_SIGNATURE": "../up"}, {"WAYLAND_DISPLAY": ""}):
+            done = subprocess.run([BIN, "outputs"], env={**hypr.env, **change}, capture_output=True, text=True, timeout=20)
+            assert done.returncode == 1 and "[no_desktop]" in done.stderr, (change, done)
+
+
+@test
+def hostile_hyprland():
+    """A false Hyprland gets a refusal within the deadline, and bounded memory."""
+    def endless(c, ask):
+        while True:
+            c.sendall(b" " * 65536)
+
+    def drip(c, ask):
+        while True:
+            c.sendall(b"[")
+            time.sleep(0.2)
+
+    tricks = {
+        "junk": (lambda c, ask: c.sendall(b"\xff" * 5000), "desktop_lost"),
+        "closes": (lambda c, ask: None, "desktop_lost"),
+        "deep": (lambda c, ask: c.sendall(b"[" * 1_000_000), "desktop_lost"),
+        "many": (lambda c, ask: c.sendall(b"[" + b",".join([b'{"address":"0x1"}'] * 60_000) + b"]"), "desktop_lost"),
+        "endless": (endless, "resource_limit"),
+        "drip": (drip, "deadline_exceeded"),
+        "silence": (lambda c, ask: c.recv(1), "deadline_exceeded"),
+    }
+    with Sandbox() as box:
+        for trick, (reply, code) in tricks.items():
+            with FakeHyprland(box, reply) as hypr, Client("--desktop", env=hypr.env) as c:
+                t0 = time.monotonic()
+                got = c.call("desktop_observe")
+                took = time.monotonic() - t0
+                assert got.bad and got.data["code"] == code and took < 5, (trick, got.data, took)
                 peak = int(next(l for l in open(f"/proc/{c.p.pid}/status") if l.startswith("VmHWM")).split()[1])
                 assert peak < 300_000, f"{trick}: {peak} KB"
                 assert c.close(5) == 0

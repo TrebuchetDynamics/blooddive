@@ -6,7 +6,7 @@ compares its development commit `68349a8` (its release is 0.5.2), read rather th
 
 | Area | DeskDive | BloodDive |
 | --- | --- | --- |
-| Systems | Linux, macOS, Windows | Linux with Sway |
+| Systems | Linux, macOS, Windows | Linux with Sway; looking also on Hyprland |
 | Pictures on Sway | Runs `grim` | Speaks Wayland itself |
 | Input on native Wayland | Reported unavailable | Pointer and keyboard, in sandboxes only |
 | Disposable desktops | Headless mode on an existing display | Built in |

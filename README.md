@@ -3,11 +3,11 @@
 **Lets an AI agent see and use a Linux desktop, inside limits you set. Written in Blood.**
 
 BloodDive is an MCP server for coding agents such as OpenCode, Claude Code and Codex. It gives them
-a disposable Sway desktop to look at, click and type in. It can also show them your own desktop,
-but it will never control that one.
+a disposable Sway desktop to look at, click and type in. It can also show them your own Sway
+or Hyprland desktop, but it will never control that one.
 
-> **Early prototype.** It works on Ubuntu 24.04 with Sway 1.9, which is the only system it has been
-> tested on. [What works and what does not](docs/STATUS.md).
+> **Early prototype.** It is tested on Ubuntu 24.04 with Sway 1.9, and in a container on Arch Linux
+> with Sway 1.12 and Hyprland 0.57.2. [What works and what does not](docs/STATUS.md).
 
 ## Quick start
 

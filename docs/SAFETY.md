@@ -15,6 +15,9 @@ Each rule below names the test that checks it, in `tests/e2e.py` unless it says 
 | Losing the agent or the server leaves nothing pressed | `lost_agent_and_lost_server` |
 | A frozen or dead compositor gives a refusal within a deadline | `compositor_hangs`, `compositor_dies` |
 | A sandboxed program that poses as the compositor gets a refusal within a deadline, and bounded memory | `hostile_compositor` |
+| A program that poses as Hyprland gets the same | `hostile_hyprland` |
+| BloodDive sends Hyprland two questions, about outputs and windows, and never a command | `looks_at_hyprland` |
+| While Hyprland asks you to allow a capture, there is a refusal and no picture | `tests/hyprland.py` |
 | A sandbox reaches no network and none of your abstract sockets | `no_host_network` |
 | Ending a sandbox removes its files, follows no links and cannot be blocked | `sandbox_walls`, `stubborn_files` |
 | Discovery touches no desktop | `protocol` |
@@ -28,6 +31,9 @@ Each rule below names the test that checks it, in `tests/e2e.py` unless it says 
   use too. Its home and `/tmp` are limited to 1 GB each; this directory is not.
 - **Your desktop, once shown, is shown.** `--desktop` sends whole pictures to the agent and its
   model provider: notifications, passwords on screen, everything. Nothing is masked.
+- **If you deny a capture, Hyprland still sends a picture:** black, with "Permission denied to share
+  screen" on it. BloodDive passes it on as a normal picture, because nothing marks it. The agent also
+  still gets the application names and places of your windows, which that permission does not cover.
 - **A sandbox is a namespace, not a virtual machine.** It shares your kernel, and it can read
   system files that any program of yours can read outside `/home`, `/root`, `/run`, `/mnt`,
   `/media` and `/tmp`, such as `/etc`, `/var`, `/opt` and `/srv`.
@@ -46,4 +52,4 @@ BloodDive writes no pictures, typed text or window titles to disk, and it has no
 picture and the session's requests, typed text included, stay in memory until the session ends, to
 report what changed and to recognise repeats. While a sandbox runs, its Sway log is in
 `$XDG_RUNTIME_DIR/blooddive/NAME/`; ending the sandbox deletes it. Window titles are dropped as soon
-as Sway answers. What the agent does with a picture is up to the agent.
+as the window manager answers. What the agent does with a picture is up to the agent.
