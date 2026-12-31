@@ -346,3 +346,108 @@ test "absurd numbers and crowds from Hyprland are refused, not calculated with" 
     assert (try parse_hyprland("unknown request", "[]")) is .Err(Refusal { code: .DesktopLost, .. })
     assert (try parse_hyprland("", "")) is .Err(Refusal { code: .DesktopLost, .. })
 }
+
+priv const I3_OUTPUTS: str = "[{\"name\":\"xroot-0\",\"active\":false,\"rect\":{\"x\":0,\"y\":0,\"width\":1280,\"height\":720},\"current_workspace\":null},{\"name\":\"screen\",\"active\":true,\"rect\":{\"x\":0,\"y\":0,\"width\":1280,\"height\":720},\"current_workspace\":\"1\"}]"
+
+/// i3's tree with these containers on workspaces 1, which is shown, and 2.
+priv fn i3_tree(layout: str, focus: str, one: str, floating: str, two: str) -> str {
+    let hidden = "{\"id\":5,\"type\":\"output\",\"name\":\"__i3\",\"nodes\":[{\"id\":6,\"type\":\"workspace\",\"name\":\"__i3_scratch\",\"nodes\":[${i3_window(66, "")}]}]}"
+    let spaces = "{\"id\":10,\"type\":\"workspace\",\"name\":\"1\",\"fullscreen_mode\":1,\"layout\":\"$layout\",\"focus\":[$focus],\"nodes\":[$one],\"floating_nodes\":[$floating]},{\"id\":20,\"type\":\"workspace\",\"name\":\"2\",\"fullscreen_mode\":1,\"nodes\":[$two]}"
+    "{\"id\":1,\"type\":\"root\",\"nodes\":[$hidden,{\"id\":2,\"type\":\"output\",\"name\":\"screen\",\"nodes\":[{\"id\":3,\"type\":\"con\",\"name\":\"content\",\"nodes\":[$spaces]}]}]}"
+}
+
+priv fn i3_window(id: u64, more: str) -> str {
+    "{\"id\":$id,\"type\":\"con\",\"name\":\"secret\",\"window\":${id + 1000},\"window_properties\":{\"class\":\"App\",\"title\":\"secret\"},\"rect\":{\"x\":0,\"y\":0,\"width\":640,\"height\":720}$more}"
+}
+
+priv fn shown_ids(s: Snapshot) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for w in s.windows { if w.visible { out.push(w.id) } }
+    out
+}
+
+test "i3 says neither focus of outputs nor visibility of windows, so both are worked out" {
+    let plain = parse_i3(I3_OUTPUTS, i3_tree("splith", "11", i3_window(11, ",\"focused\":true"), "{\"id\":30,\"type\":\"floating_con\",\"nodes\":[${i3_window(31, "")}]}", i3_window(21, "")))?
+    assert !"$plain".contains("secret")
+    assert plain.outputs.len() == 1 && plain.outputs[0].name == "screen" && plain.outputs[0].focused && plain.outputs[0].workspace == "1"
+    assert plain.outputs[0].raster == Raster { w: 1280, h: 720 } && plain.outputs[0].scale_milli == 1000
+    // The scratchpad's window 66 is on no output.
+    assert plain.windows.len() == 3 && shown_ids(plain) == [11, 31]
+    assert plain.windows[0].focused && plain.windows[0].app_id == "App" && !plain.windows[0].floating && plain.windows[1].floating
+    assert !plain.windows[0].fullscreen && plain.windows[2].workspace == "2"
+}
+
+test "i3 windows behind a tab or a fullscreen window are not visible" {
+    let two = "${i3_window(11, "")},${i3_window(12, "")}"
+    for layout in ["tabbed", "stacked"] {
+        // A floating window used last does not hide the tab in front.
+        assert shown_ids(parse_i3(I3_OUTPUTS, i3_tree(layout, "99,12,11", two, "", ""))?) == [12]
+    }
+    assert shown_ids(parse_i3(I3_OUTPUTS, i3_tree("splith", "12,11", two, "", ""))?) == [11, 12]
+    let covered = "${i3_window(11, "")},{\"id\":13,\"type\":\"con\",\"nodes\":[${i3_window(12, ",\"fullscreen_mode\":1")}]}"
+    let s = parse_i3(I3_OUTPUTS, i3_tree("splith", "11", covered, "", ""))?
+    assert shown_ids(s) == [12] && s.windows[1].fullscreen
+    let group = "${i3_window(11, "")},{\"id\":13,\"type\":\"con\",\"fullscreen_mode\":1,\"nodes\":[${i3_window(12, "")}]}"
+    assert shown_ids(parse_i3(I3_OUTPUTS, i3_tree("splith", "11", group, "", ""))?) == [12]
+}
+
+test "absurd i3 replies are refused" {
+    let far = "{\"id\":11,\"type\":\"con\",\"window\":1,\"rect\":{\"x\":0,\"y\":0,\"width\":9000000000000000000,\"height\":1}}"
+    assert (try parse_i3(I3_OUTPUTS, i3_tree("splith", "", far, "", ""))) is .Err(Refusal { code: .DesktopLost, .. })
+    let crowd = ""
+    for i in 0..MAX_WINDOWS + 1 { crowd.push("${if i > 0 { "," } else { "" }}{\"id\":$i,\"window\":1}") }
+    assert (try parse_i3(I3_OUTPUTS, i3_tree("splith", "", crowd, "", ""))) is .Err(Refusal { code: .DesktopLost, .. })
+    assert (try parse_i3("[]", "junk")) is .Err(Refusal { code: .DesktopLost, .. })
+}
+
+/// A greeting from an X server with one screen, without its first eight bytes.
+priv fn x11_greeting(depth: u32, bits: u32, red: u32) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    for n in [0u32, 0, 0, 0] { b.push_u32_le(n) }
+    // Vendor length, longest request, one screen, one format, little-endian images.
+    b.push_u16_le(3); b.push_u16_le(65_535)
+    b.push_u32_le(1 | (1 << 8)); b.push_u32_le(0); b.push_u32_le(0)
+    b.push_str("abc_")
+    b.push_u32_le(depth | (bits << 8) | (32 << 16)); b.push_u32_le(0)
+    b.push_u32_le(0x111)
+    for _ in 0..7u32 { b.push_u32_le(0) }
+    b.push_u32_le(0x21); b.push_u32_le((depth << 16) | (1 << 24))
+    b.push_u32_le(depth | (1 << 16)); b.push_u32_le(0)
+    b.push_u32_le(0x21); b.push_u32_le(4)
+    b.push_u32_le(red); b.push_u32_le(0xff00); b.push_u32_le(0xff); b.push_u32_le(0)
+    b
+}
+
+test "an X server's greeting is read, and any cut or odd one is refused" {
+    let good = x11_greeting(24, 32, 0xff0000)
+    let s = x11_screen(good.view_of())?
+    assert s == X11Screen { root: 0x111, visual: 0x21 }
+    for n in 0..good.len() { assert (try x11_screen(good.view_of()[0..n])) is .Err(_) }
+    for bad in [x11_greeting(16, 32, 0xff0000), x11_greeting(24, 24, 0xff0000), x11_greeting(24, 32, 0xff)] {
+        assert (try x11_screen(bad.view_of())) is .Err(Refusal { code: .UnsupportedCapability, .. })
+    }
+    assert x11_hello().len() == 12
+    assert x11_setup_len([1, 0, 11, 0, 0, 0, 2, 1])? == 0x102 * 4
+    for head in [[0u8, 0, 11, 0, 0, 0, 2, 1], [1u8, 0, 12, 0, 0, 0, 2, 1], [255u8, 0, 11, 0, 0, 0, 2, 1]] { assert (try x11_setup_len(head)) is .Err(_) }
+}
+
+test "an X picture must be the one asked for" {
+    let s = X11Screen { root: 1, visual: 0x21 }
+    let ask = x11_get_image(s, Box2 { x: 1, y: 2, width: 3, height: 4 })?
+    assert ask.len() == 20 && ask.view_of()[8] == 1 && ask.view_of()[14] == 4
+    for area in [Box2 { x: -1, y: 0, width: 1, height: 1 }, Box2 { x: 0, y: 0, width: 0, height: 1 }, Box2 { x: 32_000, y: 0, width: 800, height: 1 }] {
+        assert (try x11_get_image(s, area)) is .Err(_)
+    }
+    let head: Vec<u8> = Vec.filled(32, 0)
+    head[0] = 1; head[1] = 24; head[4] = 12; head[8] = 0x21
+    assert x11_message(head, s, 12)? == .Image { bytes: 48 }
+    for at in [1u64, 4, 7, 8] {
+        let odd: Vec<u8> = head.clone()
+        odd[at] = 99
+        assert (try x11_message(odd, s, 12)) is .Err(Refusal { code: .DesktopLost, .. })
+    }
+    head[0] = 0; head[1] = 8
+    assert x11_message(head, s, 12)? == .Error { code: 8 }
+    head[0] = 34
+    assert x11_message(head, s, 12)? == .Event
+}

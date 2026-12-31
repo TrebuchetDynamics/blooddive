@@ -1,7 +1,8 @@
 # Safety
 
 Each rule below names the test that checks it, in `tests/e2e.py` unless it says otherwise.
-`scripts/check-arch` runs them in Hyprland sandboxes too when it has a graphics card.
+`scripts/check-arch` runs them in Hyprland sandboxes too when it has a graphics card. `scripts/check` runs those
+about walls, sockets and hostile programs in i3 sandboxes as well.
 
 | Rule | Test |
 | --- | --- |
@@ -15,6 +16,7 @@ Each rule below names the test that checks it, in `tests/e2e.py` unless it says 
 | `blooddive stop` works when the server is frozen, by ending it | `emergency_stop` |
 | Losing the agent or the server leaves nothing pressed | `lost_agent_and_lost_server`, `stuck_key` |
 | A Sway sandbox sees no graphics card; a Hyprland one sees one render device and no `card*` | `sandbox_walls` |
+| An i3 sandbox takes no input, and ends when i3 or its X server does | `looks_at_i3` |
 | A frozen or dead compositor gives a refusal within a deadline | `compositor_hangs`, `compositor_dies` |
 | A sandboxed program that poses as the compositor gets a refusal within a deadline, and bounded memory | `hostile_compositor` |
 | A program that poses as Hyprland gets the same | `hostile_hyprland` |
@@ -54,6 +56,8 @@ Each rule below names the test that checks it, in `tests/e2e.py` unless it says 
   keeps programs' memory apart, could let them out or let them read what others draw. They can also
   slow your desktop down or make the card reset. Use `--wm sway`, the default, for programs you do not
   trust.
+- **In an i3 sandbox, programs can watch and disturb each other.** Every X11 program can read the whole screen and
+  the keyboard. That stays inside the sandbox.
 - **`/mnt`, `/media` or `/root` created while a sandbox runs is not hidden from it.** Only those that
   existed when it started are. Arch has no `/media`; restart the sandbox if you make one.
 - **Text on the screen can try to instruct the agent.** The server tells the agent to treat it as

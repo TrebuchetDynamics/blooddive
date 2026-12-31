@@ -1,0 +1,85 @@
+/// i3's two replies BloodDive reads. They are framed like Sway's, but say other things: outputs have no
+/// mode, scale or focus, and windows no process or visibility, so those are worked out here.
+///
+/// Window titles are dropped while parsing, so no later code can leak them.
+namespace blooddive
+
+@derive(std.Json)
+priv struct I3Output { name: str, active: bool = false, rect: Box2 = Box2 {}, current_workspace: Option<str> = .None }
+
+@derive(std.Json)
+priv struct I3Node {
+    id: u64, name: Option<str> = .None, r#type: str = "", layout: str = "", focused: bool = false, fullscreen_mode: Option<u64> = .None,
+    rect: Box2 = Box2 {}, window: Option<u64> = .None, window_properties: Option<PropsWire> = .None,
+    nodes: Vec<I3Node> = [], floating_nodes: Vec<I3Node> = [], focus: Vec<u64> = [],
+}
+
+/// Where in the tree a container sits. `full` is the container that covers its workspace, until the
+/// walk is inside that one.
+priv struct I3Place { output: str, workspace: str, shown: bool, floating: bool, full: Option<u64> }
+
+/// The desktop those two replies describe.
+pub fn parse_i3(outputs: str, tree: str) -> Snapshot fails { Refusal } {
+    let rows: Vec<I3Output> = std.json.decode<Vec<I3Output>>(outputs) catch { _ => fail Refusal.new(.DesktopLost, "i3's output list did not parse") }
+    let root: I3Node = std.json.decode<I3Node>(tree) catch { _ => fail Refusal.new(.DesktopLost, "i3's window tree did not parse") }
+    let s = Snapshot { outputs: [], windows: [] }
+    for r in rows {
+        // `xroot-0` stands for the whole X screen. It is inactive when the X server names real outputs.
+        if !r.active { continue }
+        let space = r.current_workspace.clone() ?? ""
+        if !r.rect.is_sane() || r.name.len() > MAX_NAME || space.len() > MAX_NAME || s.outputs.len() >= MAX_OUTPUTS { fail absurd() }
+        if r.rect.width <= 0 || r.rect.height <= 0 { continue }
+        let raster = Raster { w: r.rect.width.to_u32(), h: r.rect.height.to_u32() }
+        if !raster.is_valid() { continue }
+        s.outputs.push(Output { name: r.name.clone(), logical: r.rect, raster, scale_milli: 1000, turn: .Normal, workspace: space, focused: false })
+    }
+    let in_use = ""
+    walk_i3(root, I3Place { output: "", workspace: "", shown: false, floating: false, full: .None }, mut s, mut in_use)?
+    for i in 0..s.outputs.len() { s.outputs[i].focused = s.outputs[i].name == in_use }
+    s
+}
+
+priv fn walk_i3(n: I3Node, above: I3Place, mut s: Snapshot, mut in_use: str) fails { Refusal } {
+    let name = n.name.clone() ?? ""
+    let at = I3Place { output: above.output.clone(), workspace: above.workspace.clone(), shown: above.shown, floating: above.floating, full: above.full }
+    if n.r#type == "output" { at.output = name.clone() }
+    // The hidden scratchpad lives on a pretend output.
+    if at.output == "__i3" { return }
+    if n.r#type == "workspace" {
+        at.workspace = name.clone()
+        at.shown = if s.output(at.output) is .Some(o) { o.workspace == name } else { false }
+        at.full = covering(n)
+    }
+    if at.full == .Some(n.id) { at.full = .None }
+    if n.focused { in_use = at.output.clone() }
+    if n.window is .Some(_) && n.nodes.len() == 0 {
+        let class = match n.window_properties { .Some(p) => p.class.clone() ?? "", .None => "" }
+        if !n.rect.is_sane() || class.len() > MAX_NAME || at.output.len() > MAX_NAME || at.workspace.len() > MAX_NAME || s.windows.len() >= MAX_WINDOWS { fail absurd() }
+        s.windows.push(Window {
+            id: n.id, app_id: class, output: at.output.clone(), workspace: at.workspace.clone(), logical: n.rect,
+            focused: n.focused, visible: at.shown && at.full is .None, floating: at.floating, fullscreen: (n.fullscreen_mode ?? 0) > 0,
+        })
+    }
+    // Of tabs, only the one used last is on screen.
+    let front: Option<u64> = .None
+    if n.layout == "tabbed" || n.layout == "stacked" {
+        for f in n.focus { for c in n.nodes { if front is .None && c.id == f { front = .Some(f) } } }
+    }
+    let shown = at.shown
+    for c in n.nodes {
+        at.shown = shown && (front is .None || front == .Some(c.id))
+        walk_i3(c, at, mut s, mut in_use)?
+    }
+    at.shown = shown
+    at.floating = true
+    for c in n.floating_nodes { walk_i3(c, at, mut s, mut in_use)? }
+}
+
+/// The container inside `n` that is fullscreen. A workspace always calls itself that, so `n` does not count.
+priv fn covering(n: I3Node) -> Option<u64> {
+    for c in n.nodes { if covers(c) is .Some(id) { return .Some(id) } }
+    for c in n.floating_nodes { if covers(c) is .Some(id) { return .Some(id) } }
+    .None
+}
+
+priv fn covers(c: I3Node) -> Option<u64> { if (c.fullscreen_mode ?? 0) > 0 { .Some(c.id) } else { covering(c) } }

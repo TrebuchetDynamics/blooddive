@@ -1,15 +1,15 @@
 # Architecture
 
 ```
-agent ── MCP over stdio ── app ── desk ── Sway or Hyprland in a bwrap sandbox
+agent ── MCP over stdio ── app ── desk ── Sway, Hyprland or i3 in a bwrap sandbox
                             │      │
                             └─ core ┘   (rules; no access to anything)
 ```
 
 | Package | Holds | May use |
 | --- | --- | --- |
-| `core` | Coordinates, session rules, request checks, Sway, Hyprland and Wayland message formats | Nothing: the compiler rejects any clock, file or socket |
-| `desk` | Sway and Hyprland IPC clients, Wayland client, capture, virtual input, sandbox, emergency stop | Files, sockets, processes, a few libc functions |
+| `core` | Coordinates, session rules, request checks, Sway, Hyprland, i3, Wayland and X11 message formats | Nothing: the compiler rejects any clock, file or socket |
+| `desk` | Sway, Hyprland and i3 IPC clients, Wayland client, small X11 client, capture, virtual input, sandbox, emergency stop | Files, sockets, processes, a few libc functions |
 | `app` | Command line and MCP server | Everything |
 | `fixture` | The test window | Not shipped |
 
@@ -40,7 +40,7 @@ within a second it kills that server; Sway then removes its virtual devices.
 
 ## Window managers
 
-Pixels come from Wayland; where outputs and windows are does not, so each window manager needs its own
+Pixels come from Wayland, or for i3 from X11; where outputs and windows are does not, so each window manager needs its own
 source. `Facts` in `desk/desk.blood` names it, a parser in `core` turns its replies into a `Snapshot`,
 and nothing above `Desk.snapshot` knows the difference. A person's own
 Hyprland is only ever asked questions.
@@ -49,6 +49,10 @@ A Hyprland sandbox (`desk/hyprbox.blood`) starts headless labwc, because Hyprlan
 open on, and makes headless outputs inside Hyprland. Its runtime directory appears a second time at
 `/run/bd`, because Hyprland's socket name is long and a socket path holds 107 characters. Hyprland would
 keep a dead program's key pressed; the setting `release_pressed_on_close` makes it send a key-up.
+
+An i3 sandbox (`desk/i3box.blood`) starts Xvfb and then i3. `desk/x11.blood` asks the X server for the pixels of
+the screen and for nothing else. i3 does not say which windows are visible, so `core/i3.blood` works it out from
+workspaces, tabs and fullscreen windows.
 
 ## Keys
 

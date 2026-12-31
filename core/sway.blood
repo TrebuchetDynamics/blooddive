@@ -1,4 +1,4 @@
-/// Sway's IPC: message framing and the small part of its replies BloodDive keeps.
+/// Sway's IPC: message framing, which i3 shares, and the small part of its replies BloodDive keeps.
 ///
 /// Window titles and process details are dropped while parsing, so no later code can leak them.
 namespace blooddive
@@ -32,10 +32,10 @@ pub fn sway_frame(ask: SwayAsk, payload: str) -> std.bytes.Bytes {
 /// The payload length announced by a reply header, once it is known to answer `ask`.
 pub fn sway_reply_len(header: [u8], ask: SwayAsk) -> u64 fails { Refusal } {
     let magic = std.bytes.of_str(SWAY_MAGIC)
-    if header.len() != SWAY_HEADER || header[0..6] != magic.view_of() { fail Refusal.new(.DesktopLost, "Sway sent a malformed header") }
-    if u32_at(header, 10) != ask.number() { fail Refusal.new(.DesktopLost, "Sway answered a different request") }
+    if header.len() != SWAY_HEADER || header[0..6] != magic.view_of() { fail Refusal.new(.DesktopLost, "the window manager sent a malformed header") }
+    if u32_at(header, 10) != ask.number() { fail Refusal.new(.DesktopLost, "the window manager answered a different request") }
     let n = u32_at(header, 6)
-    if n > SWAY_MAX_PAYLOAD { fail Refusal.new(.ResourceLimit, "Sway's reply is too large") }
+    if n > SWAY_MAX_PAYLOAD { fail Refusal.new(.ResourceLimit, "the window manager's reply is too large") }
     n.to_u64()
 }
 

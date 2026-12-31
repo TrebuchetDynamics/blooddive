@@ -3,7 +3,7 @@
 
 Usage: tests/e2e.py [NAME ...]
 """
-import concurrent.futures, contextlib, errno, json, os, pathlib, random, signal, socket, subprocess, sys, tempfile, threading, time
+import concurrent.futures, contextlib, errno, json, os, pathlib, random, signal, socket, struct, subprocess, sys, tempfile, threading, time
 from kit import *
 
 TESTS = []
@@ -442,20 +442,20 @@ def compositor_hangs():
     """A frozen compositor costs one deadline, never the session's ability to stop."""
     with Sandbox() as box:
         box.fixture()
-        comm = {"sway": "sway", "hyprland": "Hyprland"}[WM]
-        (wm,) = [p for p in box.processes() if open(f"/proc/{p}/comm").read().strip() == comm]
-        with box.client("--allow-input") as c:
-            c.observe()
-            os.kill(wm, signal.SIGSTOP)
-            try:
-                waiting = c.begin("desktop_observe")
-                t0 = time.monotonic()
-                assert c.call("session_status").data["can_observe"] and time.monotonic() - t0 < 0.5
-                got = Tool(c.wait(waiting))
-                assert got.data["code"] == "deadline_exceeded" and time.monotonic() - t0 < 4, got.data
-            finally:
-                os.kill(wm, signal.SIGCONT)
-            until(lambda: not c.call("desktop_observe").bad, "recovery")
+        with box.client(*INPUT) as c:
+            for comm in {"sway": ["sway"], "hyprland": ["Hyprland"], "i3": ["i3", "Xvfb"]}[WM]:
+                c.observe()
+                wm = box.one(comm)
+                os.kill(wm, signal.SIGSTOP)
+                try:
+                    waiting = c.begin("desktop_observe")
+                    t0 = time.monotonic()
+                    assert c.call("session_status").data["can_observe"] and time.monotonic() - t0 < 0.5
+                    got = Tool(c.wait(waiting))
+                    assert got.data["code"] == "deadline_exceeded" and time.monotonic() - t0 < 4, got.data
+                finally:
+                    os.kill(wm, signal.SIGCONT)
+                until(lambda: not c.call("desktop_observe").bad, "recovery")
 
 
 @test
@@ -470,13 +470,15 @@ def sandbox_walls():
         cli("sandbox", "run", "--name", box.name, "--", "sh", "-c", script, "sh", os.environ["HOME"], str(out), str(box.dir))
         until(out.exists, "the probe")
         env, home, run, net, beside, host, hidden, cards = out.read_text().split("---\n")
-        assert "DBUS" not in env and "SSH" not in env and "DISPLAY=:" not in env, env
+        assert "DBUS" not in env and "SSH" not in env and (WM == "i3" or "DISPLAY=:" not in env) and (WM != "i3" or "WAYLAND" not in env.upper()), env
         allowed = ROOT.relative_to(os.environ["HOME"]).parts[0] if ROOT.is_relative_to(os.environ["HOME"]) else ""
         assert home.split() in ([], [allowed]), home
-        # labwc, which Hyprland runs in, makes an X socket of its own in the sandbox's empty /tmp.
-        assert ("X0" not in run or WM == "hyprland") and beside.split() == ["run"], (run, beside)
+        # labwc, which Hyprland runs in, makes an X socket of its own in the sandbox's empty /tmp. An i3
+        # sandbox has its own X server there, and nothing else.
+        x = {w for w in run.split() if w[0] == "X" and w[1:].isdigit()}
+        assert (x == {"X0"} if WM == "i3" else "X0" not in run or WM == "hyprland") and beside.split() == ["run"], (run, beside)
         cards = cards.split()
-        assert cards == [] if WM == "sway" else len(cards) == 1 and cards[0].startswith("renderD"), cards
+        assert cards == [] if WM != "hyprland" else len(cards) == 1 and cards[0].startswith("renderD"), cards
         assert host.strip() == "sandbox"
         allowed = ROOT.parts[2] if ROOT.parts[1] in ("mnt", "media", "root") else ""
         assert hidden.split() in ([], [allowed]), hidden
@@ -493,11 +495,11 @@ def sandbox_walls():
 @test
 def hostile_compositor():
     """A program in the sandbox that takes over its sockets gets refusals, not a hang or a crash."""
-    for trick, codes in {"globals": ["desktop_lost"], "events": ["desktop_lost", "deadline_exceeded"], "silence": ["deadline_exceeded"], "huge": ["desktop_lost"], "many": ["desktop_lost"], "junk": ["desktop_lost"]}.items():
+    for trick, codes in {"globals": ["desktop_lost"], "events": ["desktop_lost", "deadline_exceeded"], "silence": ["deadline_exceeded"], "huge": ["desktop_lost"], "many": ["desktop_lost"], "junk": ["desktop_lost"], **({"garbage": ["desktop_lost"], "short": ["deadline_exceeded"]} if WM == "i3" else {})}.items():
         with Sandbox("--share", str(ROOT / "tests")) as box:
             cli("sandbox", "run", "--name", box.name, "--", "/usr/bin/python3", str(ROOT / "tests/evil.py"), trick)
             until((box.dir / "run/ready").exists, trick)
-            with box.client("--allow-input") as c:
+            with box.client(*INPUT) as c:
                 t0 = time.monotonic()
                 got = c.call("desktop_observe")
                 took = time.monotonic() - t0
@@ -742,10 +744,10 @@ def swapped_socket():
     """A sandbox that points its sockets at another desktop reaches neither it nor its programs."""
     with Sandbox() as box, Sandbox() as other:
         app, proof = other.fixture(), other.dir / "run/proof"
-        for mine, theirs in ((box.dir / "run/wayland-1", other.dir / "run/wayland-1"), (box.socket, other.socket)):
+        for mine, theirs in ((box.screen, other.screen), (box.socket, other.socket)):
             cli("sandbox", "run", "--name", box.name, "--", "ln", "-sf", str(theirs), str(mine))
             until(mine.is_symlink, "the link")
-            with box.client("--allow-input") as c:
+            with box.client(*INPUT) as c:
                 assert c.call("desktop_observe").data["code"] == "desktop_lost"
         done = cli("sandbox", "run", "--name", box.name, "--", "touch", str(proof), ok=False)
         assert done.returncode == 1 and "[desktop_lost]" in done.stderr, done
@@ -784,6 +786,57 @@ def new_output():
         until(lambda: c.observe().data["other_outputs"], "the new output")
         seen = c.observe()
         assert c.observe(output=seen.data["other_outputs"][0]).data["output"]["name"] != seen.data["output"]["name"]
+
+
+def tell_i3(box, words):
+    with socket.socket(socket.AF_UNIX) as s:
+        s.connect(str(box.socket))
+        s.sendall(b"i3-ipc" + struct.pack("<II", len(words), 0) + words.encode())
+        size = struct.unpack("<I", s.recv(14, socket.MSG_WAITALL)[6:10])[0]
+        assert b'"success":true' in s.recv(size, socket.MSG_WAITALL)
+
+
+@test
+def looks_at_i3():
+    """An i3 sandbox shows its real pixels and windows, and takes no input."""
+    for args in (["--scale", "2"], ["--transform", "90"], ["--outputs", "2"]):
+        assert "[invalid_argument]" in cli("sandbox", "start", "--wm", "i3", *args, ok=False).stderr
+    with Sandbox("--size", "1366x768", wm="i3") as box:
+        app = box.fixture()
+        (w,) = box.windows()
+        assert w["visible"] and w["focused"] and w["app_id"] == "blooddive-fixture" and "secret" not in json.dumps(w), w
+        with box.client() as c:
+            seen = c.observe(max_width=1366)
+            pic = seen.picture()
+            assert (pic.w, pic.h) == (1366, 768) and not seen.data["can_act"]
+            # Every pixel, edges included.
+            for x, y, want in ((400, 100, app.marker), (499, 199, app.marker), (399, 100, (0xE8,) * 3), (500, 199, (0xE8,) * 3), (*BUTTON.values(), (0x3F, 0x7F, 0xDF)), (1365, 767, (0xE8,) * 3)):
+                assert pic.at(x, y) == want, (x, y, pic.at(x, y))
+            assert [(w["app_id"], w["focused"]) for w in seen.data["windows"]] == [("blooddive-fixture", True)]
+            assert c.act(seen, click()).data["code"] == "permission_denied"
+            assert c.call("desktop_observe", cursor=True).data["code"] == "unsupported_capability"
+
+            other = box.fixture()
+            tell_i3(box, "layout tabbed")
+            assert [w["visible"] for w in box.windows()] == [False, True]
+            until(lambda: c.observe(max_width=1366).picture().at(450, 150 + box.windows()[1]["logical"]["y"]) == other.marker, "the tab in front")
+            tell_i3(box, "layout splith")
+            tell_i3(box, "[class=blooddive-fixture] move container to workspace 2")
+            assert [(w["visible"], w["focused"], w["workspace"]) for w in box.windows()] == [(False, False, "2")] * 2
+            seen = c.observe()
+            assert seen.data["windows"] == [] and seen.picture().at(*PATCH) == (0, 0, 0)
+        done = cli("mcp", "--sandbox", box.name, "--allow-input", ok=False)
+        assert done.returncode == 1 and "[unsupported_capability]" in done.stderr and not done.stdout, done
+        checks = {c["name"]: c["ok"] for c in json.loads(cli("doctor", "--sandbox", box.name, "--json").stdout)["checks"]}
+        assert checks["Xvfb"] and checks["i3"] and checks[f"sandbox {box.name}"] and "zwlr_screencopy_manager_v1" not in checks, checks
+        # The sandbox ends with either program, so none is left half alive.
+    for comm in ("Xvfb", "i3"):
+        with Sandbox(wm="i3") as box, box.client() as c:
+            c.observe()
+            cli("sandbox", "run", "--name", box.name, "--", "sleep", "600")  # Needs neither of them.
+            os.kill(box.one(comm), signal.SIGKILL)
+            until(lambda: not os.path.exists(f"/proc/{box.init}"), f"the sandbox's end without {comm}")
+            assert c.call("desktop_observe").data["code"] in ("desktop_lost", "no_desktop")
 
 
 @test

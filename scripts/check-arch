@@ -16,7 +16,7 @@ fi
 
 live=; [ ! -d /dev/dri ] || live="hyprland labwc mesa"
 # shellcheck disable=SC2086 # $live is a list
-pacman -Syu --noconfirm --noprogressbar --needed git clang lld sway bubblewrap foot grim python ttf-dejavu $live >/tmp/pacman.log 2>&1 || { tail -30 /tmp/pacman.log; exit 1; }
+pacman -Syu --noconfirm --noprogressbar --needed git clang lld sway bubblewrap foot grim python ttf-dejavu i3-wm xorg-server-xvfb $live >/tmp/pacman.log 2>&1 || { tail -30 /tmp/pacman.log; exit 1; }
 pacman -Q sway bubblewrap clang glibc
 [ ! -e /media ] || { echo "this image has /media, so it cannot show that a sandbox starts without it" >&2; exit 1; }
 

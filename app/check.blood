@@ -16,8 +16,10 @@ priv fn print_report(checks: Vec<Finding>, required: u64, json: bool) -> u8 need
     if ok { 0 } else { 1 }
 }
 
-priv fn program(name: str, why: str) -> Finding needs { std.sys.Env, std.sys.Fs } {
-    for d in (std.sys.Env.var("PATH") ?? "/usr/bin:/bin").split(":") {
+priv fn program(name: str, why: str) -> Finding needs { std.sys.Env, std.sys.Fs } { find(name, why, std.sys.Env.var("PATH") ?? "/usr/bin:/bin") }
+
+priv fn find(name: str, why: str, path: str) -> Finding needs { std.sys.Fs } {
+    for d in path.split(":") {
         if !d.is_empty() && (std.sys.Fs.exists("$d/$name") catch { _ => false }) { return Finding { name: name.clone(), ok: true, detail: "$d/$name" } }
     }
     Finding { name: name.clone(), ok: false, detail: "not found; $why" }
@@ -47,14 +49,17 @@ priv fn doctor(a: LookArgs) -> u8 needs { std.sys.Host, std.os.Libc } fails { bl
             let (d, wm) = move got
             let asked = try { let _ = d.snapshot()? }
             checks.push(match asked {
-                .Ok(_) => Finding { name: where_, ok: true, detail: "$wm and Wayland answer" },
+                .Ok(_) => Finding { name: where_, ok: true, detail: "$wm and ${if wm == "i3" { "its X server" } else { "Wayland" }} answer" },
                 .Err(e) => Finding { name: where_, ok: false, detail: e.message.clone() },
             })
-            for want in [
+            // An X server has none of these.
+            let wants: Vec<(str, str)> = if wm == "i3" { [] } else { [
                 ("zwlr_screencopy_manager_v1", "capture"), ("ext_image_copy_capture_manager_v1", "newer capture; not used yet"),
                 ("zwlr_virtual_pointer_manager_v1", "pointer; used only in sandboxes"), ("zwp_virtual_keyboard_manager_v1", "keyboard; used only in sandboxes"),
                 ("zwlr_layer_shell_v1", "overlays; not used yet"),
-            ] {
+            ] }
+            if wm == "i3" { for name in ["Xvfb", "i3"] { checks.push(find(name, "i3 sandboxes need it", blooddive_desk.SANDBOX_PATH)) } }
+            for want in wants {
                 let (interface, use) = want
                 let version: u32 = 0
                 for g in d.globals() { if g.interface == interface { version = g.version } }

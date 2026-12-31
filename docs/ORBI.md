@@ -5,7 +5,8 @@ session that loads it gets its own Sway sandbox, which is gone within seconds af
 however it ends. [Orbi](https://github.com/orbi-build/orbi) starts a new Pi session for each
 implementer and each reviewer, so each of them gets a fresh desktop.
 
-Tested with Pi 1.10.0 and a scripted model, and with [a real Orbi delivery](#form-check).
+Tested with Pi 1.10.0 and Pi-Bolt 1.7.3 (Pi 1.11.0) and a scripted model, and with
+[a real Orbi delivery](#form-check) on Orbi 0.7.95 and that Pi-Bolt.
 
 ## Try it in Pi
 

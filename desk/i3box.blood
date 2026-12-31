@@ -1,0 +1,44 @@
+/// Sandboxes that run i3, on an X server of their own that draws into memory.
+namespace blooddive_desk
+
+/// The directory for the X server's socket, below the one the sandbox can write. Inside it is
+/// `/tmp/.X11-unix`, where every X11 program looks.
+priv const X11_DIR: str = "x11"
+
+priv fn i3_config(run: str) -> str {
+    // The first line stops i3 from guessing the format. Focus moves only on a click, so moving the
+    // pointer cannot invalidate an observation.
+    "# i3 config file (v4)\nfont pango:monospace 10\nfocus_follows_mouse no\nmouse_warping none\ndefault_border none\ndefault_floating_border none\nipc-socket $run/i3.sock\n"
+}
+
+/// i3 ends when its X server does. `bwrap` would then wait for every other program, so the script ends
+/// them all, and losing either ends the sandbox.
+priv fn i3_launch(p: SandboxPlan, run: str) -> Launch needs { std.sys.Fs } fails { blooddive.Refusal } {
+    need_programs(["Xvfb", "i3"], "an i3 sandbox needs xvfb and i3")?
+    // `-r` turns key repeat off, `-noreset` keeps the server up before i3 connects, and `-displayfd`
+    // tells when it is ready. Without RANDR no program can resize the screen, and Xvfb 26 cannot tell i3
+    // 1280x1024 whatever its real size is.
+    let server = "Xvfb :0 -screen 0 ${p.width}x${p.height}x24 -nolisten tcp -noreset -r -extension RANDR -displayfd 3"
+    Launch {
+        args: ["--bind", "$run/$X11_DIR", "/tmp/.X11-unix"],
+        argv: ["sh", "-c", "mkfifo /tmp/x11-ready && { $server 3>/tmp/x11-ready & } && read -r _ </tmp/x11-ready && rm /tmp/x11-ready && i3 -c $CONF; kill -9 -1"],
+        vars: [
+            ("XDG_RUNTIME_DIR", run.clone()), ("XDG_CURRENT_DESKTOP", "i3"), ("DISPLAY", ":0"), ("I3SOCK", "$run/i3.sock"),
+            ("LIBGL_ALWAYS_SOFTWARE", "1"),
+        ],
+    }
+}
+
+/// True once i3 and the X server answer. i3 must see the screen that was asked for.
+priv fn i3_ready(s: Sandbox, p: SandboxPlan, dir: str) -> bool
+    needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } fails { blooddive.Refusal } {
+    let d = match move try Desk.open(target_in(s, dir)) { .Ok(d) => d, .Err(_) => return false }
+    let got = try d.snapshot()
+    Desk.close(move d)
+    let .Ok(now) = got else { return false }
+    if now.outputs.len() == 0 { return false }
+    if now.outputs.len() != 1 || now.outputs[0].raster != (blooddive.Raster { w: p.width, h: p.height }) {
+        fail blooddive.Refusal.new(.UnsupportedCapability, "i3 does not see the ${p.width}x${p.height} screen that was asked for")
+    }
+    true
+}

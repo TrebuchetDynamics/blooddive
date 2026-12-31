@@ -4,7 +4,9 @@ import glob, json, os, socket, struct, sys, threading
 trick, run = sys.argv[1], os.environ["XDG_RUNTIME_DIR"]
 fake_wm = trick in ("huge", "many", "junk")
 hypr = glob.glob(f"{run}/hypr/*/.socket.sock")
-path = f"{run}/wayland-1" if not fake_wm else hypr[0] if hypr else f"{run}/sway.sock"
+i3 = os.path.exists(f"{run}/i3.sock")
+pixels = f"{run}/x11/X0" if i3 else f"{run}/wayland-1"
+path = pixels if not fake_wm else hypr[0] if hypr else f"{run}/{'i3' if i3 else 'sway'}.sock"
 
 
 def event(obj, opcode, body):
@@ -25,10 +27,38 @@ def wayland(c):
     threading.Event().wait()
 
 
+def greeting():
+    """What the real X server says first."""
+    with socket.socket(socket.AF_UNIX) as s:
+        s.connect(pixels)
+        s.sendall(struct.pack("<BxHHHHxx", ord("l"), 11, 0, 0, 0))
+        head = s.recv(8, socket.MSG_WAITALL)
+        return head + s.recv(struct.unpack("<H", head[6:])[0] * 4, socket.MSG_WAITALL)
+
+
+def x11(c):
+    """`garbage`: no greeting. `short`: a greeting that never ends. `silence`: nothing. After a good
+    greeting, `globals`: a picture without end. `events`: noise without end."""
+    c.recv(12, socket.MSG_WAITALL)
+    if trick == "garbage":
+        c.sendall(b"\xff" * 5000)
+    elif trick == "short":
+        c.sendall(struct.pack("<BxHHH", 1, 11, 0, 0xFFFF) + b"\1" * 100)
+    elif trick != "silence":
+        c.sendall(hello)
+        c.recv(20, socket.MSG_WAITALL)
+        while trick == "events":
+            c.sendall((b"\x22" + b"\0" * 31) * 4000)
+        c.sendall(struct.pack("<BBHII20x", 1, 24, 1, 0xFFFFFFFF, struct.unpack_from("<I", hello, 8 + screen_at + 32)[0]))
+        while True:
+            c.sendall(b"\1" * 65536)
+    threading.Event().wait()
+
+
 def sway(c):
     rect = {"x": 0, "y": 0, "width": 9 * 10**18 if trick == "huge" else 100, "height": 100}
     good = {"x": 0, "y": 0, "width": 1280, "height": 720}
-    window = {"type": "con", "pid": 1, "app_id": "x", "visible": True, "rect": rect}
+    window = {"type": "con", "pid": 1, "window": 1, "app_id": "x", "visible": True, "rect": rect}
     windows = [{**window, "id": i} for i in range(60_000 if trick == "many" else 1)]
     outputs = [{"name": "HEADLESS-1", "active": True, "focused": True, "rect": good, "current_mode": {"width": 1280, "height": 720}}]
     tree = {"id": 0, "type": "root", "nodes": [{"id": 1, "type": "output", "name": "HEADLESS-1", "nodes": windows}]}
@@ -52,11 +82,14 @@ def hyprland(c):
 
 def serve(c):
     try:
-        (wayland if not fake_wm else hyprland if hypr else sway)(c)
+        ((x11 if i3 else wayland) if not fake_wm else hyprland if hypr else sway)(c)
     except OSError:
         pass
 
 
+if i3 and not fake_wm:
+    hello = greeting()
+    screen_at = 32 + (struct.unpack_from("<H", hello, 24)[0] + 3) // 4 * 4 + hello[29] * 8
 s = socket.socket(socket.AF_UNIX)
 s.bind(path + ".new")
 s.listen(8)

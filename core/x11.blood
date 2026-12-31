@@ -1,0 +1,92 @@
+/// The part of the X11 protocol that reads pixels: the greeting and `GetImage`.
+///
+/// The other end may be a hostile program in the sandbox, so every length is checked before use.
+namespace blooddive
+
+pub const X11_HEAD: u64 = 8
+pub const X11_REPLY: u64 = 32
+
+@derive(Copy, Eq, Show)
+pub struct X11Screen { pub root: u32, pub visual: u32 }
+
+/// What a message from the server is. BloodDive asks for no events, but some come to everybody.
+@derive(Copy, Eq, Show)
+pub enum X11Message { Error { code: u8 }, Image { bytes: u64 }, Event }
+
+priv fn odd(what: str) -> Refusal { Refusal.new(.DesktopLost, "the X server sent $what") }
+
+/// Little-endian, protocol 11.0, no authorisation. A sandbox's own X server trusts its own user.
+pub fn x11_hello() -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    // "l" for little-endian, the version, and two empty strings.
+    for n in [0x6cu16, 11, 0, 0, 0, 0] { out.push_u16_le(n) }
+    out
+}
+
+priv fn u16_at(b: [u8], at: u64) -> u64 { b[at].to_u64() | (b[at + 1].to_u64() << 8) }
+
+/// How many bytes follow the first eight.
+pub fn x11_setup_len(head: [u8]) -> u64 fails { Refusal } {
+    if head.len() != X11_HEAD || head[0] > 2 { fail odd("a malformed greeting") }
+    if head[0] != 1 { fail Refusal.new(.DesktopLost, "the X server refused the connection") }
+    if u16_at(head, 2) != 11 { fail odd("an unknown protocol version") }
+    u16_at(head, 6) * 4
+}
+
+/// The first screen, if its pixels are 32-bit words with blue lowest.
+pub fn x11_screen(b: [u8]) -> X11Screen fails { Refusal } {
+    if b.len() < 32 { fail odd("a greeting that is too short") }
+    let formats = 32 + (u16_at(b, 16) + 3) / 4 * 4
+    let screen = formats + b[21].to_u64() * 8
+    if b[20] == 0 || b.len() < screen + 40 { fail odd("a greeting that is too short") }
+    let plain = b[22] == 0 && b[screen + 38] == 24
+    let wide = false
+    for i in 0..b[21].to_u64() {
+        let f = formats + i * 8
+        if b[f] == 24 && b[f + 1] == 32 && b[f + 2] == 32 { wide = true }
+    }
+    let visual = u32_at(b, screen + 32)
+    let known = false
+    let at = screen + 40
+    for _ in 0..b[screen + 39].to_u64() {
+        if b.len() < at + 8 { fail odd("a greeting that is too short") }
+        let depth = b[at]
+        let count = u16_at(b, at + 2)
+        at += 8
+        if b.len() < at + count * 24 { fail odd("a greeting that is too short") }
+        for _ in 0..count {
+            if depth == 24 && u32_at(b, at) == visual { known = u32_at(b, at + 8) == 0xff0000 && u32_at(b, at + 12) == 0xff00 && u32_at(b, at + 16) == 0xff }
+            at += 24
+        }
+    }
+    if !plain || !wide || !known { fail Refusal.new(.UnsupportedCapability, "this X server does not use 24-bit colour in 32-bit pixels") }
+    X11Screen { root: u32_at(b, screen), visual }
+}
+
+/// Asks for a part of the screen as 32-bit pixels.
+pub fn x11_get_image(s: X11Screen, area: Box2) -> std.bytes.Bytes fails { Refusal } {
+    if area.x < 0 || area.y < 0 || area.width <= 0 || area.height <= 0 || area.x + area.width > 32_767 || area.y + area.height > 32_767 { fail absurd() }
+    let out = std.bytes.Bytes.new()
+    // Request 73, format 2 (whole pixels), five words long.
+    out.push_u16_le(73 | (2 << 8))
+    out.push_u16_le(5)
+    out.push_u32_le(s.root)
+    for n in [area.x, area.y, area.width, area.height] { out.push_u16_le(n.to_u16()) }
+    out.push_u32_le(0xffff_ffff)
+    out
+}
+
+/// Reads the 32 bytes every message starts with. `pixels` is how many were asked for.
+pub fn x11_message(head: [u8], s: X11Screen, pixels: u64) -> X11Message fails { Refusal } {
+    if head.len() != X11_REPLY { fail odd("half a message") }
+    match head[0] & 0x7f {
+        0 => .Error { code: head[1] },
+        1 => {
+            if head[1] != 24 || u32_at(head, 8) != s.visual || u32_at(head, 4).to_u64() != pixels { fail odd("a picture that was not asked for") }
+            .Image { bytes: pixels * 4 }
+        }
+        // Only extensions BloodDive never turns on send this one, which has a length of its own.
+        35 => fail odd("an event that was not asked for"),
+        _ => .Event,
+    }
+}

@@ -10,8 +10,10 @@ BIN = str(ROOT / "build/blooddive")
 FIXTURE = str(ROOT / "build/fixture")
 RUNTIME = pathlib.Path(os.environ["XDG_RUNTIME_DIR"]) / "blooddive"
 
-# `TEST_WM=hyprland` runs the same tests in sandboxes of that kind.
+# `TEST_WM=hyprland` runs the same tests in sandboxes of that kind. With `i3`, only some apply.
 WM = os.environ.get("TEST_WM", "sway")
+# An i3 sandbox takes no input yet, so its tests only look.
+INPUT = [] if WM == "i3" else ["--allow-input"]
 
 # Everything the programs under test may know about this machine.
 ENV = {k: os.environ[k] for k in ("PATH", "XDG_RUNTIME_DIR", "HOME") if k in os.environ}
@@ -157,12 +159,14 @@ class Client:
 
 
 class Sandbox:
-    def __init__(self, *args):
-        self.name, self.args, self.n = f"t{random.getrandbits(40):x}", args, 0
+    def __init__(self, *args, wm=WM):
+        self.name, self.args, self.n, self.wm = f"t{random.getrandbits(40):x}", args, 0, wm
+        if wm == "i3" and str(ROOT / "tests") not in args:
+            self.args += ("--share", str(ROOT / "tests"))
         self.dir = RUNTIME / self.name
 
     def __enter__(self):
-        cli("sandbox", "start", "--name", self.name, "--wm", WM, "--share", str(ROOT / "build"), *self.args)
+        cli("sandbox", "start", "--name", self.name, "--wm", self.wm, "--share", str(ROOT / "build"), *self.args)
         self.init = json.loads((self.dir / "state.json").read_text())["init_pid"]
         return self
 
@@ -173,7 +177,17 @@ class Sandbox:
     @property
     def socket(self):
         """Where the window manager answers. It sits in the part the sandbox can write."""
-        return self.dir / "run/sway.sock" if WM == "sway" else (self.dir / "hypr").resolve() / ".socket.sock"
+        return self.dir / f"run/{self.wm}.sock" if self.wm != "hyprland" else (self.dir / "hypr").resolve() / ".socket.sock"
+
+    @property
+    def screen(self):
+        """Where its pixels come from."""
+        return self.dir / ("run/x11/X0" if self.wm == "i3" else "run/wayland-1")
+
+    def one(self, comm):
+        """The sandbox's only process of that name."""
+        (pid,) = [p for p in self.processes() if open(f"/proc/{p}/comm").read().strip() == comm]
+        return pid
 
     def windows(self):
         return json.loads(cli("windows", "--sandbox", self.name, "--json").stdout)
@@ -214,7 +228,7 @@ class Fixture:
 
     def __init__(self, box, log, marker):
         self.log, self.marker = log, tuple(bytes.fromhex(marker))
-        box.run(FIXTURE, str(log), marker)
+        box.run(*([FIXTURE] if box.wm != "i3" else ["/usr/bin/python3", str(ROOT / "tests/xwindow.py")]), str(log), marker)
         until(lambda: self.events("shown"), "the fixture's first frame")
         time.sleep(0.2)
 

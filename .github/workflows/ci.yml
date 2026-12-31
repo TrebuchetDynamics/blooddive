@@ -20,7 +20,7 @@ jobs:
         with:
           path: .toolchain
           key: blood-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/bootstrap', 'scripts/fetch-opencode', 'workspace.blood') }}
-      - run: sudo apt-get update -q && sudo apt-get install -qy clang lld sway bubblewrap foot grim apparmor-profiles
+      - run: sudo apt-get update -q && sudo apt-get install -qy clang lld sway bubblewrap foot grim i3-wm xvfb apparmor-profiles
       - name: Let bwrap create namespaces, as docs/SETUP.md says
         run: |
           sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
