@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
 """Lets a real model use a sandbox through OpenCode 2, and lets the application judge the result.
 
-This spends money: it uses the `opencode-go` key from the person's own OpenCode. The key goes to the
+This spends money: it uses the `openrouter` key from the person's own OpenCode. The key goes to the
 OpenCode process and nowhere else, and every run checks that. OpenCode gets an empty home, a sandbox
 of its own and no tools but BloodDive's. The person's OpenCode files are only read.
 
 Usage: OPENCODE=$(scripts/fetch-opencode) tests/model.py --choose [--rounds N] [MODEL...]
-`--choose` measures how well models find a button, and writes docs/MODELS.md if it ran in full.
+`--choose` measures how well the models in PRICES find a button, and writes docs/MODELS.md if it ran in full.
 """
 import argparse, concurrent.futures, datetime, signal, statistics, sys, tempfile
 from kit import *
 from opencode import RULES, clean
 
 AUTH = pathlib.Path.home() / ".local/share/opencode/auth.json"
-# List prices on 2026-12-31, in US dollars per million tokens: input, output, cache read, cache write.
-PRICES = {"claude-haiku-5-5": (0.10, 0.50, 0.01, 0.125), "gpt-6-luna": (0.10, 0.50, 0.01, 0.125),
-          "qwen3.8-flash": (0.15, 0.47, 0.016, 0.2), "gemini-4-argon": (4, 20, 0.2, 0)}
+PROVIDER, KEY = "openrouter", "OPENROUTER_API_KEY"
+# OpenRouter's list prices on 2026-12-31, in US dollars per million tokens: input, output, cache read, cache write.
+PRICES = {"deepseek/deepseek-v4.1-flash-1214": (0.15, 0.60, 0.003, 0)}
 LIMIT, SLICE = 2.00, 0.25  # US dollars for everything, and at most for one round.
 SECONDS, CALLS = 120, 15   # for one round
 TASK = "A window on the desktop has a blue button. Click the blue button exactly once. Then check in a new picture that the number below it says 1, and stop."
@@ -23,7 +23,7 @@ TASK = "A window on the desktop has a blue button. Click the blue button exactly
 
 def key():
     try:
-        return json.loads(AUTH.read_text())["opencode-go"]["key"]
+        return json.loads(AUTH.read_text())[PROVIDER]["key"]
     except (OSError, KeyError, ValueError):
         return None
 
@@ -68,12 +68,12 @@ def agent(program, model, box, prompt, budget, seconds=SECONDS, calls=CALLS):
     with tempfile.TemporaryDirectory(dir=os.environ["XDG_RUNTIME_DIR"]) as home:
         config = json.loads(cli("connect", "opencode-v2", "--sandbox", box.name, "--allow-input").stdout)
         # OpenCode hands its own environment to MCP servers.
-        config["mcp"]["servers"]["blooddive"]["environment"] = {"OPENCODE_API_KEY": ""}
-        config |= {"model": f"opencode-go/{model}", "small_model": f"opencode-go/{model}", "share": "disabled", "autoupdate": False, "enabled_providers": ["opencode-go"], "permissions": RULES}
+        config["mcp"]["servers"]["blooddive"]["environment"] = {KEY: ""}
+        config |= {"model": f"{PROVIDER}/{model}", "small_model": f"{PROVIDER}/{model}", "share": "disabled", "autoupdate": False, "enabled_providers": [PROVIDER], "permissions": RULES}
         work = pathlib.Path(home) / "work"
         work.mkdir()
         (work / "opencode.json").write_text(json.dumps(config))
-        env = {k: v for k, v in clean(home).items() if k != "OPENCODE_DISABLE_MODELS_FETCH"} | {"OPENCODE_API_KEY": secret}
+        env = {k: v for k, v in clean(home).items() if k != "OPENCODE_DISABLE_MODELS_FETCH"} | {KEY: secret}
         errors = open(pathlib.Path(home) / "stderr", "w+")
         p = subprocess.Popen([program, "run", "--standalone", "--auto", "--format", "json", "--title", "test", "--print-logs", "--log-level", "warn", prompt], cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors, start_new_session=True)
 
@@ -86,7 +86,7 @@ def agent(program, model, box, prompt, budget, seconds=SECONDS, calls=CALLS):
 
         clock = threading.Timer(seconds, stop, ["time limit"])
         clock.start()
-        raw, began, busy, leaks = [], 0, 0, set()
+        raw, last, busy, leaks = [], 0, 0, set()
         for line in p.stdout:
             raw.append(line)
             try:
@@ -95,7 +95,6 @@ def agent(program, model, box, prompt, budget, seconds=SECONDS, calls=CALLS):
                 continue
             part, kind = e.get("part", {}), e.get("type")
             if kind == "step_start":
-                began, busy = e["timestamp"], 0
                 out["calls"] += 1
             elif kind == "tool_use":
                 state = part.get("state", {})
@@ -110,7 +109,11 @@ def agent(program, model, box, prompt, budget, seconds=SECONDS, calls=CALLS):
                 out["tokens"]["input"] += t["input"] + t["cache"]["write"]
                 out["tokens"]["output"] += t["output"] + t.get("reasoning", 0)
                 out["tokens"]["cached"] += t["cache"]["read"]
-                out["times"].append((e["timestamp"] - began - busy) / 1000)
+                # `step_start` comes when the reply begins, so a call is timed from the end of the step before.
+                # The first call has none: its time would include OpenCode's own start.
+                if last:
+                    out["times"].append((e["timestamp"] - last - busy) / 1000)
+                last, busy = e["timestamp"], 0
                 if max(out["cost"], out["listed"]) >= budget:
                     stop("money limit")
                 elif out["calls"] >= calls and part.get("reason") == "tool-calls":
@@ -202,7 +205,7 @@ def report(rows, program):
 Which models can find a button in a BloodDive picture. BloodDive works with any model that accepts
 pictures and tools; this only picks one for the project's own demonstrations.
 
-{datetime.date.today()}, OpenCode {version}, provider `opencode-go`. Each model had the same 10 rounds: a fresh Sway
+{datetime.date.today()}, OpenCode {version}, provider `{PROVIDER}`. Each model had the same 10 rounds: a fresh Sway
 sandbox, a window at a random size and place, and the request to click its blue button once. The
 window's own log decides: a hit is a counter at exactly 1.
 
@@ -215,12 +218,12 @@ window's own log decides: a hit is a counter at exactly 1.
         times = [t for r in ran for t in r["times"]]
         n = {k: sum(r["tokens"][k] for r in ran) for k in ("input", "cached", "output")}
         text += f"| {m} | {sum(r['hit'] for r in mine)} of {len(mine)} | {statistics.median(times) if times else 0:.1f} | {sum(r['calls'] for r in ran)} | {n['input']:,}, {n['cached']:,}, {n['output']:,} | ${sum(r['cost'] for r in ran):.3f} |\n"
-    text += "\nCost is what OpenCode reported, or the list price of the tokens if that is higher.\n\n"
-    text += f"**Chosen: {best}.** It is the cheapest of those within one hit of the best.\n" if best else "**No model reached 8 hits of 10, so none is chosen.**\n"
+    text += "\nCost is what OpenCode reported, or the list price of the tokens if that is higher. A\nround's first call is not in the median, because its time includes OpenCode's own start.\n\n"
+    text += f"**Chosen: {best}.** " + ("The owner picked it, and it reached the 8 hits of 10\nthat were asked for. No other model was compared.\n" if len(PRICES) == 1 else "It is the cheapest of those within one hit of the best.\n") if best else "**No model reached 8 hits of 10, so none is chosen.**\n"
     misses = [r for r in rows if not r["hit"]]
     if misses:
         text += "\n## Misses\n\n" + "".join(f"- {r['model']}, round {r['seed']}: " + ("the round did not run properly" if "broken" in r else f"counter at {r['count']}, {r['presses']} presses on the window, ended by {r['ended']}") + "\n" for r in misses)
-    return text + "\nRepeat it with `OPENCODE=$(scripts/fetch-opencode) python3 tests/model.py --choose`. It needs your own\nOpenCode Go key and stops at 2 US dollars.\n"
+    return text + "\nRepeat it with `OPENCODE=$(scripts/fetch-opencode) python3 tests/model.py --choose`. It needs your own\nOpenRouter key in OpenCode and stops at 2 US dollars.\n"
 
 
 def main():
@@ -232,7 +235,7 @@ def main():
     a = ap.parse_args()
     program = os.environ.get("OPENCODE")
     if not program or not key():
-        print("SKIPPED  needs OPENCODE and an opencode-go key in OpenCode's auth.json")
+        print(f"SKIPPED  needs OPENCODE and an {PROVIDER} key in OpenCode's auth.json")
         return 77
     if a.round:
         print(json.dumps(one_round(program, a.round[0], int(a.round[1]), float(a.round[2]))))

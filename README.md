@@ -77,7 +77,7 @@ You do, when you start the server. No tool can add to it.
 
 ## More
 
-[Architecture](docs/ARCHITECTURE.md) · [Benchmarks](docs/BENCHMARKS.md) ·
+[Architecture](docs/ARCHITECTURE.md) · [Models](docs/MODELS.md) · [Benchmarks](docs/BENCHMARKS.md) ·
 [Compared with DeskDive](docs/PARITY.md) · [Notes on Blood](docs/BLOOD.md) ·
 [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 

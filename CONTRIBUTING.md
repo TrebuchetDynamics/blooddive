@@ -11,6 +11,10 @@ python3 tests/pi.py  # the installed Pi with a scripted model; exits with 77 if 
 The tests need `sway`, `bubblewrap`, `foot`, `grim` and Python 3.11. Each one starts its own sandbox
 in a private directory, so they never touch your desktop or your own BloodDive sessions.
 
+`OPENCODE=$(scripts/fetch-opencode) python3 tests/model.py --choose` measures a real model. It uses your own
+OpenRouter key from OpenCode and spends real money: under 1 US cent on 2026-12-31, and never more than 2 US
+dollars.
+
 - Rules about what an agent may do belong in `core`, with a test there.
 - A new claim in `docs/SAFETY.md` needs a test that fails without it.
 - Test input against what an application received, not against what BloodDive reports.
