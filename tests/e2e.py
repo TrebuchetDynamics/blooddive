@@ -937,16 +937,17 @@ def i3_keeps_up():
                 assert why["outcome"] == "partial" and why["steps_done"] == 1 and why["stopped_by"]["code"] == "stale_context", (n, got.data)
             assert not apps[0].text() + apps[1].text()
     with Sandbox(wm="i3") as box:
-        ids = []
-        for _ in range(3):
+        ids, reused = [], False
+        while not reused and len(ids) < 20:  # X usually gives the next window the same number, but not always.
             box.fixture()
             ids.append(box.windows()[0]["id"])
+            reused = len({i & 0xFFFFFFFF for i in ids}) < len(ids)
             for p in box.processes():
                 with contextlib.suppress(OSError):
                     if b"xwindow" in pathlib.Path(f"/proc/{p}/cmdline").read_bytes():
                         os.kill(p, signal.SIGKILL)
             until(lambda: not box.windows(), "the window to close")
-        assert len({i & 0xFFFFFFFF for i in ids}) == 1 and len(set(ids)) == 3, ids
+        assert reused and len(set(ids)) == len(ids), ids
 
 
 @test
