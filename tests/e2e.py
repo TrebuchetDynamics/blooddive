@@ -3,7 +3,7 @@
 
 Usage: tests/e2e.py [NAME ...]
 """
-import concurrent.futures, contextlib, errno, json, os, pathlib, signal, socket, subprocess, sys, tempfile, threading, time
+import concurrent.futures, contextlib, errno, json, os, pathlib, random, signal, socket, subprocess, sys, tempfile, threading, time
 from kit import *
 
 TESTS = []
@@ -172,6 +172,39 @@ def emergency_stop():
 
 
 @test
+def stuck_key():
+    """A server frozen or killed while it holds a key leaves no key pressed."""
+    keys = [{"kind": "key", "keys": "a"}] * 12
+    def key_down(app):
+        return any(kind == "key" for kind, _ in app.held())
+    with Sandbox() as box:
+        app = box.fixture()
+        try:
+            for end in ("stop", "kill"):
+                with box.client("--allow-input") as c:
+                    assert not c.act(c.observe(), click(), return_observation=False).bad
+                    for _ in range(200):  # A key is down for 12 ms, so freeze until one is.
+                        if not c.call("session_status").data["acting"]:
+                            c.begin("desktop_act", request_id=f"k{random.getrandbits(40)}", observation_id=c.observe().data["observation_id"], steps=keys, return_observation=False)
+                        time.sleep(random.random() * 0.03)
+                        c.p.send_signal(signal.SIGSTOP)
+                        time.sleep(0.05)
+                        if key_down(app):
+                            break
+                        c.p.send_signal(signal.SIGCONT)
+                    assert key_down(app), "never caught a key down"
+                    if end == "stop":
+                        assert box.name in json.loads(cli("stop", "--json").stdout)["ended_by_force"]
+                        cli("resume")
+                    else:
+                        c.p.kill()
+                    # Losing the keyboard is not enough: a program may keep repeating a key it saw go down.
+                    until(lambda: not app.events("key")[-1]["down"], f"a key-up after {end}", 1)
+        finally:
+            cli("resume")
+
+
+@test
 def lost_agent_and_lost_server():
     """Closing stdin or killing the server mid-drag leaves nothing pressed."""
     drag = [{"kind": "drag", "x": 600, "y": 400, "to": {"x": 700, "y": 300}}] * 12
@@ -205,11 +238,13 @@ def authority():
             assert c.call("desktop_observe").data["code"] == "permission_denied"
             assert c.call("desktop_act", request_id="a", observation_id=1, steps=[click()]).data["code"] == "permission_denied"
             assert c.call("session_status").data["mode"] == "none"
-        # Pose as a person's own desktop: visible when granted, never controllable.
-        with Client("--desktop", env={**ENV, "SWAYSOCK": str(box.dir / "run/sway.sock"), "WAYLAND_DISPLAY": str(box.dir / "run/wayland-1")}) as c:
-            seen = c.observe()
-            assert seen.picture().at(*PATCH) == app.marker and not seen.data["can_act"]
-            assert c.act(seen, click()).data["code"] == "permission_denied"
+        # Pose as a person's own desktop: visible when granted, never controllable. For Hyprland,
+        # `looks_at_hyprland` does this.
+        if WM == "sway":
+            with Client("--desktop", env={**ENV, "SWAYSOCK": str(box.socket), "WAYLAND_DISPLAY": str(box.dir / "run/wayland-1")}) as c:
+                seen = c.observe()
+                assert seen.picture().at(*PATCH) == app.marker and not seen.data["can_act"]
+                assert c.act(seen, click()).data["code"] == "permission_denied"
         assert app.events("button") == []
         for args in (["--allow-input"], ["--desktop", "--allow-input"]):
             done = cli("mcp", *args, ok=False)
@@ -248,7 +283,7 @@ def bad_requests():
 @test
 def geometry():
     """Regions, scaling and every rotation: the pixel the agent points at is the one it hits."""
-    for args in (["--scale", "1.5"], ["--transform", "90"], ["--transform", "270", "--scale", "1.25"], ["--transform", "180"], ["--size", "3840x2160", "--scale", "2"]):
+    for args in (["--size", "1200x720", "--scale", "1.5"], ["--transform", "90"], ["--transform", "270", "--scale", "1.25"], ["--transform", "180"], ["--size", "3840x2160", "--scale", "2"]):
         with Sandbox(*args) as box:
             app = box.fixture()
             with box.client("--allow-input") as c:
@@ -338,6 +373,7 @@ def compositor_dies():
             assert got.bad and (got.data.get("code") in ("desktop_lost", "no_desktop") or got.data["receipt"]["outcome"] == "uncertain"), got.data
             assert c.call("desktop_observe").bad and time.monotonic() - t0 < 5
             assert c.close() == 0
+        until(lambda: not os.path.exists(f"/proc/{box.init}"), "the sandbox's end")
         again = cli("sandbox", "start", "--name", box.name, ok=False)
         assert again.returncode == 1 and "stop --name" in again.stderr
 
@@ -347,10 +383,11 @@ def compositor_hangs():
     """A frozen compositor costs one deadline, never the session's ability to stop."""
     with Sandbox() as box:
         box.fixture()
-        sway = [p for p in box.processes() if open(f"/proc/{p}/comm").read().strip() == "sway"]
+        comm = {"sway": "sway", "hyprland": "Hyprland"}[WM]
+        (wm,) = [p for p in box.processes() if open(f"/proc/{p}/comm").read().strip() == comm]
         with box.client("--allow-input") as c:
             c.observe()
-            os.kill(sway[0], signal.SIGSTOP)
+            os.kill(wm, signal.SIGSTOP)
             try:
                 waiting = c.begin("desktop_observe")
                 t0 = time.monotonic()
@@ -358,7 +395,7 @@ def compositor_hangs():
                 got = Tool(c.wait(waiting))
                 assert got.data["code"] == "deadline_exceeded" and time.monotonic() - t0 < 4, got.data
             finally:
-                os.kill(sway[0], signal.SIGCONT)
+                os.kill(wm, signal.SIGCONT)
             until(lambda: not c.call("desktop_observe").bad, "recovery")
 
 
@@ -369,15 +406,18 @@ def sandbox_walls():
         out = box.dir / "run" / "probe.txt"
         script = ('{ env; echo ---; ls -A "$1"; echo ---; ls -A /run/user 2>&1; ls /tmp/.X11-unix 2>&1; echo ---; '
                   'ls /sys/class/net 2>/dev/null; cat /proc/net/dev | tail -n +3 | cut -d: -f1; echo ---; '
-                  'ls "$XDG_RUNTIME_DIR/.." ; echo ---; uname -n; echo ---; '
-                  'for d in /mnt /media /root; do [ ! -e $d ] || ls -A $d; done; } > "$XDG_RUNTIME_DIR/p" 2>&1; mv "$XDG_RUNTIME_DIR/p" "$2"')
-        cli("sandbox", "run", "--name", box.name, "--", "sh", "-c", script, "sh", os.environ["HOME"], str(out))
+                  'ls "$3"; echo ---; uname -n; echo ---; '
+                  'for d in /mnt /media /root; do [ ! -e $d ] || ls -A $d; done; echo ---; ls /dev/dri 2>/dev/null; } > "$XDG_RUNTIME_DIR/p" 2>&1; mv "$XDG_RUNTIME_DIR/p" "$2"')
+        cli("sandbox", "run", "--name", box.name, "--", "sh", "-c", script, "sh", os.environ["HOME"], str(out), str(box.dir))
         until(out.exists, "the probe")
-        env, home, run, net, beside, host, hidden = out.read_text().split("---\n")
+        env, home, run, net, beside, host, hidden, cards = out.read_text().split("---\n")
         assert "DBUS" not in env and "SSH" not in env and "DISPLAY=:" not in env, env
         allowed = ROOT.relative_to(os.environ["HOME"]).parts[0] if ROOT.is_relative_to(os.environ["HOME"]) else ""
         assert home.split() in ([], [allowed]), home
-        assert "X0" not in run and beside.split() == ["run"], (run, beside)
+        # labwc, which Hyprland runs in, makes an X socket of its own in the sandbox's empty /tmp.
+        assert ("X0" not in run or WM == "hyprland") and beside.split() == ["run"], (run, beside)
+        cards = cards.split()
+        assert cards == [] if WM == "sway" else len(cards) == 1 and cards[0].startswith("renderD"), cards
         assert host.strip() == "sandbox"
         allowed = ROOT.parts[2] if ROOT.parts[1] in ("mnt", "media", "root") else ""
         assert hidden.split() in ([], [allowed]), hidden
@@ -509,10 +549,10 @@ def hostile_hyprland():
 def swapped_socket():
     """A sandbox that points its sockets at another desktop reaches neither it nor its programs."""
     with Sandbox() as box, Sandbox() as other:
-        app, run, proof = other.fixture(), box.dir / "run", other.dir / "run/proof"
-        for name in ("wayland-1", "sway.sock"):
-            cli("sandbox", "run", "--name", box.name, "--", "ln", "-sf", str(other.dir / "run" / name), str(run / name))
-            until((run / name).is_symlink, "the link")
+        app, proof = other.fixture(), other.dir / "run/proof"
+        for mine, theirs in ((box.dir / "run/wayland-1", other.dir / "run/wayland-1"), (box.socket, other.socket)):
+            cli("sandbox", "run", "--name", box.name, "--", "ln", "-sf", str(theirs), str(mine))
+            until(mine.is_symlink, "the link")
             with box.client("--allow-input") as c:
                 assert c.call("desktop_observe").data["code"] == "desktop_lost"
         done = cli("sandbox", "run", "--name", box.name, "--", "touch", str(proof), ok=False)
@@ -542,7 +582,13 @@ def new_output():
     """An output plugged in during a session can be observed without starting over."""
     with Sandbox() as box, box.client() as c:
         c.observe()
-        subprocess.run(["swaymsg", "create_output"], env={**ENV, "SWAYSOCK": str(box.dir / "run/sway.sock")}, stdout=subprocess.DEVNULL, check=True)
+        if WM == "sway":
+            subprocess.run(["swaymsg", "create_output"], env={**ENV, "SWAYSOCK": str(box.socket)}, stdout=subprocess.DEVNULL, check=True)
+        else:
+            with socket.socket(socket.AF_UNIX) as s:
+                s.connect(str(box.dir / "hypr/.socket.sock"))
+                s.sendall(b"output create headless EXTRA")
+                assert s.recv(99) == b"ok"
         until(lambda: c.observe().data["other_outputs"], "the new output")
         seen = c.observe()
         assert c.observe(output=seen.data["other_outputs"][0]).data["output"]["name"] != seen.data["output"]["name"]
@@ -565,6 +611,9 @@ def command_line():
     assert json.loads(cli("self-check", "--json").stdout)["ok"]
     assert json.loads(cli("sandbox", "status", "--json").stdout) is not None
     assert cli("nonsense", ok=False).returncode == 2
+    assert "[invalid_argument]" in cli("sandbox", "start", "--wm", "i4", ok=False).stderr
+    if not os.path.exists("/dev/dri"):
+        assert "needs a graphics card" in cli("sandbox", "start", "--wm", "hyprland", ok=False).stderr
     for name in ("../x", "A", "", "-x", "a" * 33):
         assert cli("sandbox", "start", f"--name={name}", ok=False).returncode != 0
     assert cli("windows", "--sandbox", "nosuch", ok=False).returncode == 1

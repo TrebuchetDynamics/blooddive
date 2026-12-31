@@ -1,6 +1,7 @@
-/// Disposable Sway desktops.
+/// Disposable desktops.
 ///
-/// A sandbox is a headless Sway inside `bwrap`, in its own PID, IPC, user and network namespaces.
+/// A sandbox is a headless Sway or Hyprland inside `bwrap`, in its own PID, IPC, user and network
+/// namespaces.
 /// It sees the system read-only, an empty home, and nothing of the person's desktop: no host
 /// runtime directory, D-Bus, display or environment. It has no network, because sharing the host's
 /// would also share X11's and D-Bus's abstract sockets. Ending its first process ends every process
@@ -12,17 +13,25 @@ namespace blooddive_desk
 
 /// The home inside a sandbox. It is in memory and gone afterwards.
 priv const AGENT_HOME: str = "/home/agent"
+/// Where a sandbox sees its window manager's configuration.
+priv const CONF: str = "/run/blooddive.conf"
 /// The most each in-memory directory of a sandbox may hold.
 priv const TMPFS_BYTES: u64 = 1_073_741_824
 
+/// The window manager a sandbox runs.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Wm { Sway, Hyprland }
+
+pub fn Wm.label(w: Wm) -> str { match w { .Sway => "sway", .Hyprland => "hyprland" } }
+
 pub struct SandboxPlan {
-    pub name: str, pub width: u32 = 1280, pub height: u32 = 720, pub scale: str = "1", pub transform: str = "normal",
+    pub name: str, pub wm: Wm = .Sway, pub width: u32 = 1280, pub height: u32 = 720, pub scale: str = "1", pub transform: str = "normal",
     pub outputs: u64 = 1, pub share: Vec<str> = [], pub share_rw: Vec<str> = [],
 }
 
 /// What is written to `state.json`. `init_start` guards against a reused process id.
 @derive(std.Json, Show, Eq)
-pub struct Sandbox { pub name: str, pub init_pid: u32, pub init_start: u64, pub shared: Vec<str> }
+pub struct Sandbox { pub name: str, pub wm: Wm = .Sway, pub init_pid: u32, pub init_start: u64, pub shared: Vec<str> }
 
 /// Letters, digits and hyphens. Names become path parts.
 pub fn check_name(name: str) fails { blooddive.Refusal } {
@@ -102,8 +111,12 @@ pub fn Sandbox.list() -> Vec<Sandbox> needs { std.sys.Env, std.sys.Fs } fails { 
 }
 
 pub fn Sandbox.target(s: Sandbox) -> Target needs { std.sys.Env, std.sys.Fs } fails { blooddive.Refusal } {
-    let run = "${Sandbox.dir(s.name)?}/run"
-    Target { wayland: "$run/wayland-1", facts: .Sway { path: "$run/sway.sock" }, sandbox: .Some(s.clone()) }
+    target_in(s, Sandbox.dir(s.name)?)
+}
+
+priv fn target_in(s: Sandbox, dir: str) -> Target {
+    let facts: Facts = match s.wm { .Sway => .Sway { path: "$dir/run/sway.sock" }, .Hyprland => .Hyprland { path: "$dir/$HYPR_LINK/.socket.sock" } }
+    Target { wayland: "$dir/run/wayland-1", facts, sandbox: .Some(s.clone()) }
 }
 
 priv fn sway_config(p: SandboxPlan) -> str {
@@ -131,7 +144,20 @@ priv fn hidden_dirs() -> Vec<str> needs { std.sys.Fs } fails { blooddive.Refusal
     out
 }
 
-priv fn bwrap_args(p: SandboxPlan, run: str, conf: str, home: str) -> Vec<str> needs { std.sys.Fs } fails { blooddive.Refusal } {
+/// The program a sandbox runs first, and what only that window manager needs around it.
+priv struct Launch { args: Vec<str>, vars: Vec<(str, str)>, argv: Vec<str> }
+
+priv fn sway_launch(p: SandboxPlan, run: str) -> Launch {
+    Launch {
+        args: [], argv: ["sway", "-c", CONF],
+        vars: [
+            ("XDG_RUNTIME_DIR", run.clone()), ("XDG_CURRENT_DESKTOP", "sway"), ("SWAYSOCK", "$run/sway.sock"),
+            ("WLR_HEADLESS_OUTPUTS", "${p.outputs}"), ("WLR_RENDERER", "pixman"), ("LIBGL_ALWAYS_SOFTWARE", "1"),
+        ],
+    }
+}
+
+priv fn bwrap_args(p: SandboxPlan, l: Launch, run: str, conf: str, home: str) -> Vec<str> needs { std.sys.Fs } fails { blooddive.Refusal } {
     let a: Vec<str> = []
     for x in ["--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-net", "--unshare-uts", "--hostname", "sandbox", "--unshare-cgroup-try", "--new-session", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"] { a.push(x.clone()) }
     let hidden = hidden_dirs()?
@@ -141,18 +167,18 @@ priv fn bwrap_args(p: SandboxPlan, run: str, conf: str, home: str) -> Vec<str> n
     for d in p.share { check_share(d)?; a.push("--ro-bind"); a.push(d.clone()); a.push(d.clone()) }
     for d in p.share_rw { check_share(d)?; a.push("--bind"); a.push(d.clone()); a.push(d.clone()) }
     a.push("--bind"); a.push(run.clone()); a.push(run.clone())
-    a.push("--ro-bind"); a.push(conf.clone()); a.push("/run/blooddive.conf")
+    a.push("--ro-bind"); a.push(conf.clone()); a.push(CONF.clone())
+    for x in l.args { a.push(x.clone()) }
     a.push("--clearenv")
     let vars: Vec<(str, str)> = [
-        ("PATH", "/usr/local/bin:/usr/bin:/bin"), ("LANG", "C.UTF-8"), ("HOME", AGENT_HOME), ("XDG_RUNTIME_DIR", run.clone()),
-        ("XDG_SESSION_TYPE", "wayland"), ("XDG_CURRENT_DESKTOP", "sway"), ("SWAYSOCK", "$run/sway.sock"),
-        ("WLR_BACKENDS", "headless"), ("WLR_HEADLESS_OUTPUTS", "${p.outputs}"), ("WLR_LIBINPUT_NO_DEVICES", "1"),
-        ("WLR_RENDERER", "pixman"), ("LIBGL_ALWAYS_SOFTWARE", "1"), ("GDK_BACKEND", "wayland"), ("QT_QPA_PLATFORM", "wayland"),
+        ("PATH", "/usr/local/bin:/usr/bin:/bin"), ("LANG", "C.UTF-8"), ("HOME", AGENT_HOME), ("XDG_SESSION_TYPE", "wayland"),
+        ("WLR_BACKENDS", "headless"), ("WLR_LIBINPUT_NO_DEVICES", "1"), ("GDK_BACKEND", "wayland"), ("QT_QPA_PLATFORM", "wayland"),
         ("MOZ_ENABLE_WAYLAND", "1"),
     ]
+    for v in l.vars { vars.push(v.clone()) }
     for v in vars { a.push("--setenv"); a.push(v.0.clone()); a.push(v.1.clone()) }
     a.push("--chdir"); a.push(AGENT_HOME.clone())
-    for x in ["sway", "-c", "/run/blooddive.conf"] { a.push(x.clone()) }
+    for x in l.argv { a.push(x.clone()) }
     a
 }
 
@@ -196,23 +222,24 @@ pub fn Sandbox.start(p: SandboxPlan) -> Sandbox
 priv fn launch(p: SandboxPlan, dir: str) -> Sandbox
     needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process } fails { blooddive.Refusal } {
     let run = "$dir/run"
-    let conf = "$dir/sway.conf"
-    let log = "$dir/sway.log"
+    let conf = "$dir/wm.conf"
+    let log = "$dir/wm.log"
+    let l = match p.wm { .Sway => sway_launch(p, run), .Hyprland => hypr_launch(p, run)? }
     let shared = p.share.clone()
     for d in p.share_rw { shared.push("$d (writable)") }
     try {
         std.sys.Fs.create_dir_mode(run, 0o700)?
-        std.sys.write_text(conf, sway_config(p))?
+        std.sys.write_text(conf, match p.wm { .Sway => sway_config(p), .Hyprland => hypr_config(p) })?
     } catch { _ => fail blooddive.Refusal.new(.ResourceLimit, "cannot prepare $dir") }
     let cmd = std.sys.command("bwrap")
-    cmd.args = bwrap_args(p, run, conf, env("HOME"))?
+    cmd.args = bwrap_args(p, l, run, conf, env("HOME"))?
     cmd.stdout = .File { path: log.clone() }
     cmd.stderr = .File { path: log.clone(), append: true }
     let options = std.sys.SpawnOptions {
         stdin: .Null, stdout: .File { path: log.clone() }, stderr: .File { path: log.clone(), append: true },
         own_group: true, reset_sigpipe: true, detached: true,
     }
-    let child = std.sys.spawn_io(cmd, options) catch { _ => fail blooddive.Refusal.new(.UnsupportedCapability, "cannot run bwrap; install bubblewrap and sway") }
+    let child = std.sys.spawn_io(cmd, options) catch { _ => fail blooddive.Refusal.new(.UnsupportedCapability, "cannot run bwrap; install bubblewrap") }
     let outer = match std.sys.IoChild.detach(move child) {
         .Ok(pid) => pid,
         .Err(e) => { let std.sys.IoDetachError { child, .. } = move e; std.sys.IoChild.abort(move child); fail blooddive.Refusal.new(.UnsupportedCapability, "cannot detach the sandbox") }
@@ -221,8 +248,9 @@ priv fn launch(p: SandboxPlan, dir: str) -> Sandbox
     loop {
         if first_child(outer) is .Some(pid) {
             if proc_stat(pid) is .Some(st) {
-                let s = Sandbox { name: p.name.clone(), init_pid: pid, init_start: st.1, shared: shared.clone() }
-                if answers(s, run) {
+                let s = Sandbox { name: p.name.clone(), wm: p.wm, init_pid: pid, init_start: st.1, shared: shared.clone() }
+                let up = match p.wm { .Sway => answers(s, dir), .Hyprland => match try hypr_ready(s, p, dir) { .Ok(b) => b, .Err(e) => { s.kill(); fail e } } }
+                if up {
                     std.sys.Fs.write_atomic("$dir/state.json", std.bytes.of_str(std.json.encode(s))) catch { _ => { s.kill(); fail blooddive.Refusal.new(.ResourceLimit, "cannot record the sandbox") } }
                     return s
                 }
@@ -238,10 +266,9 @@ priv fn launch(p: SandboxPlan, dir: str) -> Sandbox
     }
 }
 
-/// Sway answers on both sockets, from inside this sandbox.
-priv fn answers(s: Sandbox, run: str) -> bool needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } {
-    let t = Target { wayland: "$run/wayland-1", facts: .Sway { path: "$run/sway.sock" }, sandbox: .Some(s.clone()) }
-    match try Desk.open(t) { .Ok(d) => { Desk.close(move d); true }, .Err(_) => false }
+/// The window manager answers on both sockets, from inside this sandbox.
+priv fn answers(s: Sandbox, dir: str) -> bool needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } {
+    match try Desk.open(target_in(s, dir)) { .Ok(d) => { Desk.close(move d); true }, .Err(_) => false }
 }
 
 priv fn first_child(pid: u32) -> Option<u32> needs { std.sys.Fs } {
@@ -295,7 +322,8 @@ pub fn Sandbox.run(s: Sandbox, argv: [str])
     for a in argv { line.push(" '${a.replace("'", "'\\''")}'") }
     // Kept inside the sandbox, where space is limited.
     line.push(" >>\"$$HOME/programs.log\" 2>&1\n")
-    let script = "$run/launch-${std.sys.Clock.now()}.sh"
+    let name = "launch-${std.sys.Clock.now()}.sh"
+    let script = "$run/$name"
     // The sandbox can write here too. A new file never follows a link it may have planted.
     try {
         let f = std.sys.Fs.open(script, .CreateNew)?
@@ -303,6 +331,7 @@ pub fn Sandbox.run(s: Sandbox, argv: [str])
         std.sys.Fs.write_all(f, line)?
     } catch { _ => fail blooddive.Refusal.new(.ResourceLimit, "cannot write the launch script") }
     let deadline = std.sys.Clock.now() + 2_000 * MS
+    if s.wm is .Hyprland { return hypr_run(s, name, deadline)? }
     let sway = Sway.connect("$run/sway.sock")?
     // The sandbox can swap its socket for a link to the person's own Sway. Ask the kernel who
     // answers before sending a command. Then the script, too, can only run inside the sandbox.

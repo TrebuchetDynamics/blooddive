@@ -47,6 +47,8 @@ pub struct NameArg {
 pub struct StartArgs {
     @cli.Command(help: "Sandbox name", default: "main")
     name: str,
+    @cli.Command(help: "Window manager: sway, or hyprland, which shares your graphics card", default: "sway")
+    wm: str,
     @cli.Command(help: "Output size in pixels", default: "1280x720")
     size: str,
     @cli.Command(help: "Output scale, 0.5 to 4", default: "1")

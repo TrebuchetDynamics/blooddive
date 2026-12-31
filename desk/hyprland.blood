@@ -1,16 +1,17 @@
-/// The Hyprland IPC client. It can ask the two questions in [[blooddive.HyprAsk]] and nothing else.
+/// The Hyprland IPC client. A person's own Hyprland is asked the two questions in
+/// [[blooddive.HyprAsk]] and nothing else; `hyprbox.blood` holds what a sandbox is told.
 namespace blooddive_desk
 
 /// One question. Hyprland closes the connection after its reply, so each needs a new one, and the
 /// peer is checked every time.
-priv fn hypr_ask(t: Target, path: str, ask: blooddive.HyprAsk, deadline_ns: u64) -> str
+priv fn hypr_talk(t: Target, path: str, words: str, deadline_ns: u64) -> str
     needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } fails { blooddive.Refusal } {
     let fd = dial(path, "Hyprland")?
     let got = try {
         let peer = std.os.unix_peer(fd) catch { _ => fail lost("cannot identify the compositor") }
         check_peer(t, peer)?
         let request = std.bytes.Bytes.new()
-        request.push_str(ask.text())
+        request.push_str(words)
         send_all(fd, request, deadline_ns)?
         let body = std.bytes.Bytes.new()
         while recv_more(fd, mut body, 65_536, deadline_ns)? {
@@ -24,7 +25,7 @@ priv fn hypr_ask(t: Target, path: str, ask: blooddive.HyprAsk, deadline_ns: u64)
 
 priv fn hypr_snapshot(t: Target, path: str, deadline_ns: u64) -> blooddive.Snapshot
     needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } fails { blooddive.Refusal } {
-    let monitors = hypr_ask(t, path, .Monitors, deadline_ns)?
-    let clients = hypr_ask(t, path, .Clients, deadline_ns)?
+    let monitors = hypr_talk(t, path, blooddive.HyprAsk.Monitors.text(), deadline_ns)?
+    let clients = hypr_talk(t, path, blooddive.HyprAsk.Clients.text(), deadline_ns)?
     blooddive.parse_hyprland(monitors, clients)?
 }

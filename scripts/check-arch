@@ -30,7 +30,12 @@ as_tester scripts/bootstrap
 as_tester scripts/check
 
 echo "with a real Hyprland:"
-as_tester python3 tests/hyprland.py || { [ $? = 77 ] || exit 1; }
+if as_tester python3 tests/hyprland.py; then
+  echo "in Hyprland sandboxes:"
+  as_tester env TEST_WM=hyprland python3 tests/e2e.py
+else
+  [ $? = 77 ]
+fi
 
 echo "with a file in /media:"
 mkdir /media && echo secret >/media/secret

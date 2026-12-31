@@ -5,7 +5,8 @@
 Ubuntu: `sudo apt install sway bubblewrap clang lld`
 
 Arch and Omarchy: `sudo pacman -S --needed sway bubblewrap clang lld`. This installs Sway beside your
-window manager, because a sandbox runs Sway inside; it does not change the desktop you log in to.
+window manager, because a sandbox runs Sway inside unless you ask for Hyprland; it does not change the
+desktop you log in to. For Hyprland sandboxes add `labwc`.
 
 ## If `doctor` says `bwrap` cannot create a sandbox
 
@@ -31,6 +32,11 @@ A sandbox sees the system read-only, has an empty home, and has no network. To t
 run the server inside the sandbox too. `--share` shows it a directory read-only; `--share-rw` lets it
 write there. What programs print goes to `~/programs.log` inside the sandbox.
 `--scale`, `--transform` and `--outputs` imitate other screens.
+
+`blooddive sandbox start --wm hyprland` runs Hyprland instead, for example to see how a program behaves
+on Omarchy. It needs Hyprland 0.57 or newer, `labwc`, and a graphics card that `/dev/dri/renderD*`
+offers. It uses BloodDive's own settings, not yours. Hyprland accepts only sizes that the scale divides
+into whole numbers, such as 1200x720 at 1.5. Its [walls are weaker](SAFETY.md#what-it-does-not-protect).
 
 ## Connect an agent
 

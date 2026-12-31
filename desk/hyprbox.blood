@@ -1,0 +1,109 @@
+/// Sandboxes that run Hyprland.
+///
+/// Hyprland cannot draw without a graphics card's render device and cannot run without a display to
+/// open on, so the sandbox gets one such device and a headless labwc. BloodDive never talks to labwc.
+/// The outputs an agent sees are headless ones Hyprland makes itself, so they have the exact size
+/// asked for.
+namespace blooddive_desk
+
+/// The runtime directory as the sandbox sees it. Hyprland's socket name is 75 characters long and a
+/// socket path holds 107, so the usual place is too deep.
+priv const HYPR_RUN: str = "/run/bd"
+/// A link beside the record, out of the sandbox's reach, that shortens the same path from outside.
+priv const HYPR_LINK: str = "hypr"
+
+priv fn hypr_config(p: SandboxPlan) -> str {
+    let turn: i64 = match blooddive.Turn.from_sway(p.transform) ?? .Normal { .Normal => 0, .R90 => 1, .R180 => 2, .R270 => 3 }
+    let out = "hl.monitor({ output = \"WAYLAND-1\", disabled = true })\n"
+    for i in 1..=p.outputs {
+        out.push("hl.monitor({ output = \"HEADLESS-$i\", mode = \"${p.width}x${p.height}@60\", position = \"auto-right\", scale = ${p.scale}, transform = $turn })\n")
+    }
+    // Focus moves only on a click, so moving the pointer cannot invalidate an observation. Hyprland
+    // would keep a key pressed after the program that pressed it dies; release_pressed_on_close
+    // is what lets `blooddive stop` end a frozen server safely.
+    out.push(r#"hl.config({
+  general = { gaps_in = 0, gaps_out = 0, border_size = 0 },
+  decoration = { rounding = 0, shadow = { enabled = false }, blur = { enabled = false } },
+  animations = { enabled = false },
+  input = { follow_mouse = 2, virtualkeyboard = { release_pressed_on_close = true } },
+  misc = { disable_hyprland_logo = true, disable_splash_rendering = true, force_default_wallpaper = 0, disable_autoreload = true,
+           disable_watchdog_warning = true, disable_hyprland_guiutils_check = true, disable_xdg_env_checks = true },
+  ecosystem = { no_update_news = true, no_donation_nag = true },
+  xwayland = { enabled = false },
+})
+"#)
+    out
+}
+
+/// The first render device this user may use. It draws and computes; it cannot change what a screen
+/// shows, which is what `card*` devices are for.
+priv fn render_node() -> str needs { std.sys.Fs } fails { blooddive.Refusal } {
+    for i in 128..192u64 {
+        let path = "/dev/dri/renderD$i"
+        if (try std.sys.Fs.open(path, .ReadWrite)) is .Ok(fd) { std.sys.Fs.close_quiet(move fd); return path }
+    }
+    fail blooddive.Refusal.new(.UnsupportedCapability, "Hyprland needs a graphics card, and there is no /dev/dri/renderD* this user may open; use --wm sway")
+}
+
+priv fn hypr_launch(p: SandboxPlan, run: str) -> Launch needs { std.sys.Fs } fails { blooddive.Refusal } {
+    let node = render_node()?
+    // Where the sandbox's PATH looks.
+    for name in ["Hyprland", "labwc"] {
+        let found = false
+        for d in ["/usr/local/bin", "/usr/bin", "/bin"] { if std.sys.Fs.exists("$d/$name") catch { _ => false } { found = true } }
+        if !found { fail blooddive.Refusal.new(.UnsupportedCapability, "$name is not installed; a Hyprland sandbox needs hyprland and labwc") }
+    }
+    Launch {
+        args: ["--dev-bind", node.clone(), node.clone(), "--bind", run.clone(), HYPR_RUN],
+        // labwc ends when Hyprland does, and the sandbox with it.
+        argv: ["labwc", "-C", "/run/no-labwc-settings", "-S", "Hyprland --config $CONF"],
+        vars: [
+            ("XDG_RUNTIME_DIR", HYPR_RUN), ("XDG_CURRENT_DESKTOP", "Hyprland"), ("WLR_HEADLESS_OUTPUTS", "1"),
+            ("WLR_RENDER_DRM_DEVICE", node), ("HYPRLAND_NO_SD_VARS", "1"),
+        ],
+    }
+}
+
+/// Takes one more step towards a usable desktop. True once it is as asked for.
+priv fn hypr_ready(s: Sandbox, p: SandboxPlan, dir: str) -> bool
+    needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } fails { blooddive.Refusal } {
+    let link = "$dir/$HYPR_LINK"
+    if (try std.sys.Fs.lstat(link)) is .Err(_) {
+        let rows = std.sys.Fs.list("$dir/run/hypr") catch { _ => return false }
+        if rows.len() != 1 { return false }
+        std.sys.Fs.symlink("run/hypr/${rows[0].name}", link) catch { _ => return false }
+    }
+    let t = target_in(s, dir)
+    let deadline = std.sys.Clock.now() + IO_BUDGET_NS
+    let now = match try hypr_snapshot(t, "$link/.socket.sock", deadline) { .Ok(n) => n, .Err(_) => return false }
+    for i in 1..=p.outputs {
+        if now.output("HEADLESS-$i") is .None {
+            let _ = try hypr_tell(t, "$link/.socket.sock", "output create headless HEADLESS-$i", deadline)
+            return false
+        }
+    }
+    if now.outputs.len() != p.outputs { return false }
+    let want = std.num.parse_f64(p.scale) catch { _ => 0.0 }
+    for o in now.outputs {
+        if !(o.turn is .Normal) { fail blooddive.Refusal.new(.UnsupportedCapability, "sandboxes need Hyprland 0.57 or newer") }
+        if o.scale_milli != (want * 1000.0 + 0.5).to_u32() {
+            fail blooddive.Refusal.new(.InvalidArgument, "Hyprland cannot show ${p.width}x${p.height} at scale ${p.scale}; it needs a size that the scale divides into whole numbers")
+        }
+    }
+    answers(s, dir)
+}
+
+/// Sends a command. Only this file calls it, only for a sandbox, and only after the peer check.
+priv fn hypr_tell(t: Target, path: str, command: str, deadline_ns: u64)
+    needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } fails { blooddive.Refusal } {
+    if t.sandbox is .None { fail blooddive.Refusal.new(.PermissionDenied, "commands are only for a sandbox BloodDive started") }
+    let said = hypr_talk(t, path, command, deadline_ns)?
+    if said.trim() != "ok" { fail blooddive.Refusal.new(.DispatchFailed, "Hyprland refused") }
+}
+
+priv fn hypr_run(s: Sandbox, script: str, deadline_ns: u64)
+    needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net } fails { blooddive.Refusal } {
+    let t = s.target()?
+    let .Hyprland { path } = t.facts else { return }
+    hypr_tell(t, path, "dispatch hl.dsp.exec_cmd(\"exec sh $HYPR_RUN/$script\")", deadline_ns)?
+}

@@ -10,6 +10,9 @@ BIN = str(ROOT / "build/blooddive")
 FIXTURE = str(ROOT / "build/fixture")
 RUNTIME = pathlib.Path(os.environ["XDG_RUNTIME_DIR"]) / "blooddive"
 
+# `TEST_WM=hyprland` runs the same tests in sandboxes of that kind.
+WM = os.environ.get("TEST_WM", "sway")
+
 # Everything the programs under test may know about this machine.
 ENV = {k: os.environ[k] for k in ("PATH", "XDG_RUNTIME_DIR", "HOME") if k in os.environ}
 
@@ -159,13 +162,18 @@ class Sandbox:
         self.dir = RUNTIME / self.name
 
     def __enter__(self):
-        cli("sandbox", "start", "--name", self.name, "--share", str(ROOT / "build"), *self.args)
+        cli("sandbox", "start", "--name", self.name, "--wm", WM, "--share", str(ROOT / "build"), *self.args)
         self.init = json.loads((self.dir / "state.json").read_text())["init_pid"]
         return self
 
     def __exit__(self, *_):
         if self.dir.exists():
             cli("sandbox", "stop", "--name", self.name)
+
+    @property
+    def socket(self):
+        """Where the window manager answers. It sits in the part the sandbox can write."""
+        return self.dir / "run/sway.sock" if WM == "sway" else (self.dir / "hypr").resolve() / ".socket.sock"
 
     def windows(self):
         return json.loads(cli("windows", "--sandbox", self.name, "--json").stdout)
