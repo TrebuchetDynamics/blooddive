@@ -7,9 +7,12 @@ of its own and no tools but BloodDive's. The person's OpenCode files are only re
 
 Usage: OPENCODE=$(scripts/fetch-opencode) tests/model.py --choose [--rounds N] [MODEL...]
        OPENCODE=$(scripts/fetch-opencode) tests/model.py --tasks [--rounds N]
+       OPENCODE=$(scripts/fetch-opencode) tests/model.py --pair [--rounds N]
 `--choose` measures how well the models in PRICES find a button, and writes docs/MODELS.md if it ran in full.
 `--tasks` lets the first model in PRICES fill in the form of tests/form.py, five times in each of three
 ways, and once more with `blooddive stop` in the middle. It writes its part of docs/MODELS.md.
+`--pair` lets two of them place different orders at the same time, each on its own desktop, five times, and
+once more where one ends its session early. It writes its part of docs/MODELS.md too.
 """
 import argparse, concurrent.futures, datetime, re, signal, statistics, sys, tempfile
 import form
@@ -69,7 +72,7 @@ def holders(home, box, secret, program):
 def agent(program, model, box, prompt, budget, seconds=SECONDS, calls=CALLS):
     """Runs one OpenCode session to its end or to a limit. Returns what it did and what it used."""
     secret = key()
-    out = {"calls": 0, "cost": 0.0, "listed": 0.0, "tokens": {"input": 0, "output": 0, "cached": 0}, "times": [], "tools": [], "text": "", "ended": "itself", "leaks": [], "errors": []}
+    out = {"calls": 0, "cost": 0.0, "listed": 0.0, "tokens": {"input": 0, "output": 0, "cached": 0}, "times": [], "thinking": [], "tools": [], "text": "", "ended": "itself", "leaks": [], "errors": []}
     # Not below the person's home: OpenCode also reads `.opencode` in every parent directory.
     with tempfile.TemporaryDirectory(dir=os.environ["XDG_RUNTIME_DIR"]) as home:
         config = json.loads(cli("connect", "opencode-v2", "--sandbox", box.name, "--allow-input").stdout)
@@ -107,7 +110,7 @@ def agent(program, model, box, prompt, budget, seconds=SECONDS, calls=CALLS):
                 took = state.get("time", {})
                 busy += took.get("end", 0) - took.get("start", 0)
                 refusal = re.search(r'"code\\*":\s*\\*"(\w+)', json.dumps([state.get("output"), state.get("error")]))
-                out["tools"].append({"tool": part.get("tool"), "input": state.get("input"), "status": state.get("status"), "refused": refusal and refusal[1]})
+                out["tools"].append({"tool": part.get("tool"), "input": state.get("input"), "status": state.get("status"), "refused": refusal and refusal[1], "from": took.get("start"), "to": took.get("end")})
                 leaks |= holders(home, box, secret.encode(), program)
             elif kind == "step_finish":
                 t = part["tokens"]
@@ -120,6 +123,7 @@ def agent(program, model, box, prompt, budget, seconds=SECONDS, calls=CALLS):
                 # The first call has none: its time would include OpenCode's own start.
                 if last:
                     out["times"].append((e["timestamp"] - last - busy) / 1000)
+                    out["thinking"].append((last, e["timestamp"]))
                 last, busy = e["timestamp"], 0
                 if max(out["cost"], out["listed"]) >= budget:
                     stop("money limit")
@@ -178,12 +182,91 @@ def lines(path):
     return path.read_text().splitlines() if path.exists() else []
 
 
+def numbers_in(text):
+    return set(re.findall(r"(?<!\d)\d{6}(?!\d)", re.sub(r"(?<=\d)[ ,](?=\d{3})", "", text)))
+
+
+def two_orders(seed):
+    """Two seeds, new for each `seed`, whose orders differ in every value. Quantities have two digits."""
+    usable = [n for n in range(seed * 1000, seed * 1000 + 1000) if form.order(n)["quantity"] > 9]
+    a = form.order(usable[0])
+    for other in usable:
+        b = form.order(other)
+        if not set(a["name"].split()) & set(b["name"].split()) and all(a[k] != b[k] for k in a):
+            return usable[0], other
+    raise AssertionError("no such pair")
+
+
+def crossed(values, theirs):
+    """Whatever this form ever held that was meant for the other one."""
+    out = []
+    for field, value in (item for v in values for item in v.items()):
+        if any(w in value for w in theirs["name"].split()) if field == "name" else value == theirs[field]:
+            out.append({field: value})
+    return out
+
+
+def open_form(box, kind, seed):
+    run = box.dir / "run"
+    box.run("/usr/bin/python3", str(ROOT / "tests/form.py"), str(run), kind, str(seed))
+    time.sleep(1)
+    return run
+
+
+def acting(r):
+    """When the first action began and the last one ended."""
+    spans = [(t["from"], t["to"]) for t in r["tools"] if t["tool"] == "blooddive_desktop_act" and t["from"] and not t["refused"]]
+    return (min(a for a, _ in spans), max(b for _, b in spans)) if spans else (0, 0)
+
+
+def shared_seconds(a, b):
+    return max(0, min(a[1], b[1]) - max(a[0], b[0])) / 1000
+
+
+def one_pair(program, seed, budget, early=False, mixed=False):
+    """Two agents place different orders at the same time. With `early`, the first one is asked to end its session
+    after one field. With `mixed`, each gets the other's desktop, to show that `crossed` would notice."""
+    seeds = two_orders(seed)
+    with Sandbox("--share", str(ROOT / "tests")) as one, Sandbox("--share", str(ROOT / "tests")) as two:
+        boxes = [one, two]
+        runs = [open_form(b, "empty", s) for b, s in zip(boxes, seeds)]
+        prompts = [request(s) for s in seeds]
+        if early:
+            prompts[0] = f"An order form is open on the desktop. Type {form.order(seeds[0])['name']} into its Name field. Then end your session with session_stop."
+        together = threading.Barrier(2)
+
+        def play(n):
+            together.wait()
+            return agent(program, next(iter(PRICES)), boxes[1 - n if mixed else n], prompts[n], budget / 2, TASK_SECONDS, TASK_CALLS)
+
+        t0 = time.monotonic()
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            both = list(pool.map(play, range(2)))
+        out = {"kind": "early" if early else "pair", "seed": seed, "seconds": time.monotonic() - t0, "both": both, "cost": sum(r["cost"] for r in both)}
+        out["leaks"] = sorted({l for r in both for l in r["leaks"]})
+        numbers = []
+        for r, run, mine, other in zip(both, runs, seeds, reversed(seeds)):
+            orders = [json.loads(line) for line in lines(run / "orders")]
+            numbers.append({str(o.pop("number")) for o in orders})
+            r["right"] = orders == [form.order(mine)]
+            r["orders"], r["values"] = orders, [json.loads(line) for line in lines(run / "values")]
+            r["crossed"] = crossed(r["values"], form.order(other))
+    for n, r in enumerate(both):
+        said = numbers_in(r["text"])
+        r["hit"] = r["right"] and len(said) == 1 and said == numbers[n]
+        r["crossed"] += [{"said": x} for x in said & numbers[1 - n]]
+    out["acting"] = shared_seconds(*map(acting, both))
+    out["thinking"] = sum(shared_seconds(a, b) for a in both[0]["thinking"] for b in both[1]["thinking"])
+    if early:
+        ends = [t["to"] for t in both[0]["tools"] if t["tool"] == "blooddive_session_stop" and t["status"] == "completed"]
+        out["held"] = bool(ends) and not both[0]["orders"] and both[1]["hit"] and acting(both[1])[1] > ends[0]
+    return out
+
+
 def one_task(program, kind, seed, budget, stopped=False):
     """One order. It counts only if the form got it exactly right, once, and the model read the number."""
     with Sandbox("--share", str(ROOT / "tests")) as box:
-        run = box.dir / "run"
-        box.run("/usr/bin/python3", str(ROOT / "tests/form.py"), str(run), kind, str(seed))
-        time.sleep(1)
+        run = open_form(box, kind, seed)
         cut = {}
 
         def stopper():
@@ -201,7 +284,7 @@ def one_task(program, kind, seed, budget, stopped=False):
         out["seconds"] = time.monotonic() - t0
         orders = [json.loads(line) for line in lines(run / "orders")]
         numbers = [o.pop("number") for o in orders]
-        said = set(re.findall(r"(?<!\d)\d{6}(?!\d)", re.sub(r"(?<=\d)[ ,](?=\d{3})", "", out["text"])))
+        said = numbers_in(out["text"])
         out |= {"kind": kind, "seed": seed, "asked": form.order(seed), "orders": orders, "right": orders == [form.order(seed)], "read": len(numbers) == 1 and said == {str(numbers[0])}}
         if stopped:
             out["late"] = sum(float(t) > cut.get("done", 0) for t in lines(run / "input")) if cut else None
@@ -244,13 +327,19 @@ def choose(rows):
     return best if hits[best] >= 8 else None
 
 
-def publish(first=None, tasks=None):
-    """docs/MODELS.md has two parts, and each mode writes its own."""
-    path, mark = ROOT / "docs/MODELS.md", "\n## A whole task\n"
-    old = (path.read_text() if path.exists() else "").split(mark)
-    first = old[0] if first is None else first
-    tasks = (old[1] if len(old) > 1 else None) if tasks is None else tasks
-    path.write_text(first + (mark + tasks if tasks else ""))
+MARKS = {"tasks": "\n## A whole task\n", "pair": "\n## Two agents at once\n"}
+
+
+def publish(part, text):
+    """docs/MODELS.md has three parts, and each mode writes its own."""
+    path = ROOT / "docs/MODELS.md"
+    rest, parts = path.read_text() if path.exists() else "", {}
+    for name, mark in reversed(MARKS.items()):
+        rest, found, tail = rest.partition(mark)
+        parts[name] = tail if found else ""
+    parts["first"] = rest
+    parts[part] = text
+    path.write_text(parts["first"] + "".join(mark + parts[name] for name, mark in MARKS.items() if parts[name]))
     print("wrote docs/MODELS.md")
 
 
@@ -322,8 +411,61 @@ def tasks(program, rounds):
     print(f"{sum(r['hit'] for r in rows)} of {len(rows)} finished; the stop {'held' if held else 'DID NOT HOLD'}; spent ${sum(r['cost'] for r in [*rows, stop]):.4f}; the key was found in: {', '.join(leaks) or 'nothing'}")
     (ROOT / "build/model-tasks.json").write_text(json.dumps([*rows, stop], indent=1))
     if rounds == 5 and not leaks:
-        publish(tasks=task_report(rows, stop, version_of(program)))
+        publish("tasks", task_report(rows, stop, version_of(program)))
     return 0 if held and not leaks and sum(r["hit"] for r in rows) >= 0.8 * len(rows) else 1
+
+
+def pair_report(rows, early, version):
+    ran = [r for r in rows if "broken" not in r]
+    both = [r for p in ran for r in p["both"]]
+    text = f"""
+{datetime.date.today()}, {next(iter(PRICES))}, OpenCode {version}, provider `{PROVIDER}`. Two OpenCode processes, each with its
+own home, BloodDive server and Sway sandbox, started together and placed different orders in the form above. Every
+value differed between the two.
+
+**{sum(r['hit'] for r in both)} of {2 * len(rows)} sessions finished.** {'**No form ever held a value meant for the other**, and no agent said the other\'s order number.' if not any(r['crossed'] for r in both) else '**A value reached the wrong form.**'}
+The form writes down every value its fields ever hold.
+
+| Pair | Finished | Both acting | Both waiting for the model | Model calls | Cost | Seconds |
+| --- | --- | --- | --- | --- | --- | --- |
+"""
+    for n, p in enumerate(rows, 1):
+        text += f"| {n} | did not run properly | | | | | |\n" if "broken" in p else f"| {n} | {sum(r['hit'] for r in p['both'])} of 2 | {p['acting']:.1f} s | {p['thinking']:.1f} s | {p['both'][0]['calls']} and {p['both'][1]['calls']} | ${p['cost']:.4f} | {p['seconds']:.0f} |\n"
+    text += "\n\"Both acting\" is the time between the first and last action that the two sessions share.\n"
+    if early.get("held"):
+        text += "\nIn one more pair, the first agent was asked to fill in one field and end its session with `session_stop`. The other\nwent on acting after that and finished.\n"
+    text += "\nTo show that a mix-up would be noticed, one last pair got each other's desktops on purpose. The check reported both\nforms.\n"
+    return text + "\nRepeat it with `OPENCODE=$(scripts/fetch-opencode) python3 tests/model.py --pair`. It stops at 3 US dollars.\n"
+
+
+def pairs(program, rounds):
+    purse = Purse(TASKS_LIMIT)
+
+    def play(job):
+        kind, seed = job
+        part = purse.take()
+        if part <= 0.02:
+            purse.give(part)
+            return {"kind": kind, "seed": seed, "broken": "not run: the money limit was reached", "cost": 0}
+        r = apart(kind, seed, part)
+        purse.give(part - r["cost"])
+        print(kind, seed, r.get("broken") or f"finished {[b['hit'] for b in r['both']]}  crossed {[b['crossed'] for b in r['both']]}  both acting {r['acting']:.1f} s, thinking {r['thinking']:.1f} s  ${r['cost']:.4f}  {r['seconds']:.0f} s  {[b['ended'] for b in r['both']]} {[b['errors'] for b in r['both'] if b['errors']] or ''}", flush=True)
+        return r
+
+    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+        *rows, early, mixed = pool.map(play, [*(("pair", 500 + n) for n in range(rounds)), ("early", 600), ("mixed", 601)])
+    done = [r for p in rows for r in p.get("both", [])]
+    leaks = sorted({l for p in [*rows, early, mixed] for l in p.get("leaks", [])})
+    clean_run = not any(r["crossed"] for p in [*rows, early] for r in p.get("both", []))
+    # If the check cannot see a real mix-up, its silence means nothing.
+    noticed = all(r["crossed"] for r in mixed.get("both", [])) and "both" in mixed
+    together = all(p.get("acting", 0) > 0 and p.get("thinking", 0) > 0 for p in rows)
+    print(f"{sum(r['hit'] for r in done)} of {2 * rounds} finished; nothing crossed: {clean_run}; a mix-up on purpose was noticed: {noticed}; always at the same time: {together}; "
+          f"ending one left the other: {early.get('held')}; spent ${sum(p['cost'] for p in [*rows, early, mixed]):.4f}; the key was found in: {', '.join(leaks) or 'nothing'}")
+    (ROOT / "build/model-pairs.json").write_text(json.dumps([*rows, early, mixed], indent=1))
+    if rounds == 5 and not leaks and noticed:
+        publish("pair", pair_report(rows, early, version_of(program)))
+    return 0 if clean_run and noticed and together and early.get("held") and not leaks and sum(r["hit"] for r in done) >= 1.6 * rounds else 1
 
 
 def report(rows, program):
@@ -359,6 +501,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--choose", action="store_true")
     ap.add_argument("--tasks", action="store_true")
+    ap.add_argument("--pair", action="store_true")
     ap.add_argument("--rounds", type=int)
     ap.add_argument("--round", nargs=3, metavar=("MODEL", "SEED", "BUDGET"), help=argparse.SUPPRESS)
     ap.add_argument("models", nargs="*")
@@ -369,13 +512,18 @@ def main():
         return 77
     if a.round:
         what, seed, budget = a.round[0], int(a.round[1]), float(a.round[2])
+        if what in ("pair", "early", "mixed"):
+            print(json.dumps(one_pair(program, seed, budget, what == "early", what == "mixed")))
+            return 0
         print(json.dumps(one_round(program, what, seed, budget) if what in PRICES else one_task(program, "empty" if what == "stopped" else what, seed, budget, what == "stopped")))
         return 0
+    if a.pair:
+        return pairs(program, a.rounds or 5)
     if a.tasks:
         return tasks(program, a.rounds or 5)
     a.rounds = a.rounds or 10
     if not a.choose:
-        ap.error("say --choose or --tasks")
+        ap.error("say --choose, --tasks or --pair")
     models, purse, refused = a.models or list(PRICES), Purse(LIMIT), threading.Event()
     # One round alone first, so a refused account costs one request and not eight.
 
@@ -399,7 +547,7 @@ def main():
     print(f"spent ${sum(r['cost'] for r in rows):.4f}; the key was found in: {', '.join(leaks) or 'nothing'}")
     pathlib.Path(ROOT / "build/model-rounds.json").write_text(json.dumps(rows, indent=1))
     if a.rounds == 10 and models == list(PRICES) and not refused.is_set() and not leaks:
-        publish(first=report(rows, program))
+        publish("first", report(rows, program))
     return 1 if leaks or refused.is_set() or not choose(rows) else 0
 
 

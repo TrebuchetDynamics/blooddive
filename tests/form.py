@@ -3,7 +3,8 @@
 
 Usage: form.py DIR KIND SEED
 KIND is `empty`, `wrong` (starts with other values) or `error` (the first Save loses one field and says
-which). Each confirmed order becomes a line in DIR/orders, and each key or button press one in DIR/input.
+which). Each confirmed order becomes a line in DIR/orders, each value a field ever holds one in DIR/values,
+and each key or button press one in DIR/input.
 """
 import json, os, pathlib, random, sys, time
 
@@ -75,6 +76,13 @@ def main(where, kind, seed):
         window.add(done)
         window.show_all()
 
+    def changed(field, value):
+        with open(where / "values", "a") as f:
+            f.write(json.dumps({field: value}) + "\n")
+
+    name.connect("changed", lambda e: changed("name", e.get_text()))
+    quantity.connect("value-changed", lambda e: changed("quantity", e.get_value_as_int()))
+    delivery.connect("changed", lambda e: changed("delivery", e.get_active_text()))
     window.connect("event", pressed)
     window.connect("destroy", Gtk.main_quit)
     save.connect("clicked", saved)
