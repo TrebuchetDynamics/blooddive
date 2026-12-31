@@ -29,6 +29,9 @@ On Ubuntu 24.04.5, kernel 7.0, Sway 1.9 with software rendering, x86_64:
 - Pi 1.10.0 with `integrations/pi/blooddive.ts`, by hand, through `tests/pi.py`: two sessions at once,
   one real click, cancelling, a lost server, `kill -9`, and no `blooddive`. The model was a script. CI
   does not run this, because it has no Pi.
+- Orbi with the Pi extension and GPT-6.3 Astra: an implementer tested the quantity fix and an
+  independent reviewer repeated it on a fresh desktop. Both logs matched their comments and both
+  sandboxes were gone. [Form check and how to repeat the comparison](ORBI.md#form-check).
 - Two scripted agents at work at the same time in two sandboxes, 20 rounds each: nothing meant for one
   reached the other (`two_desktops`).
 - MCP versions 2025-06-18, 2025-11-25 and 2026-07-28.
@@ -36,14 +39,13 @@ On Ubuntu 24.04.5, kernel 7.0, Sway 1.9 with software rendering, x86_64:
 ## Not tested
 
 - Any other vision model, and any task longer than one small form.
-- An Orbi delivery with the Pi extension. Only its settings were checked, with Orbi 0.7.41's loader.
 - Claude Code and Codex. `connect` prints their settings; only the format was checked.
 - Hyprland 0.55 and 0.56. They store turned captures differently; that was read in their source.
 - Hyprland sandboxes on Intel or NVIDIA cards. NVIDIA's own driver needs devices a sandbox does not get.
 - Arch or Omarchy installed on a real machine, and `scripts/check-arch` with docker.
 - Ubuntu 26.04 and Sway 1.11, ARM, Sway on a graphics card, or a physical screen.
 - `--desktop` on a person's real session. It was tested on private Sway and Hyprland desktops.
-- Sessions longer than a minute. `tests/soak.py` clicks without pause for 40 seconds: 246 clicks, each
+- Sustained input longer than a minute. `tests/soak.py` clicks without pause for 40 seconds: 246 clicks, each
   received once, with no growth in open files.
 
 ## Known limits
