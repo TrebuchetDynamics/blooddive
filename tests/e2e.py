@@ -70,13 +70,13 @@ def pointer_steps():
             assert app.count() == 2
             assert [(e["x"], e["y"], e["code"]) for e in app.events("button")[4:]] == [(600, 400, 273)] * 2
 
-            got = c.act(c.observe(), {"kind": "drag", "x": 600, "y": 400, "to": {"x": 700, "y": 300}}, return_observation=False)
+            got = c.act(c.observe(), {"action": "drag", "x": 600, "y": 400, "to": {"x": 700, "y": 300}}, return_observation=False)
             assert not got.bad, got.data
             until(lambda: len(app.events("button")) == 8, "the drag")
             down, up = app.events("button")[6:]
             assert (down["x"], down["y"], down["down"]) == (600, 400, True) and (up["x"], up["y"], up["down"]) == (700, 300, False)
 
-            got = c.act(c.observe(), {"kind": "scroll", "x": 600, "y": 400, "dy": 3, "dx": -2}, return_observation=False)
+            got = c.act(c.observe(), {"action": "scroll", "x": 600, "y": 400, "dy": 3, "dx": -2}, return_observation=False)
             assert not got.bad, got.data
             until(lambda: len(app.events("scroll")) >= 5, "five notches")
             assert sum(e["y"] for e in app.events("scroll")) == 3 and sum(e["x"] for e in app.events("scroll")) == -2
@@ -92,7 +92,7 @@ def typed_text_reaches_a_real_program():
         time.sleep(0.3)
         text = "Señor Ünal owes 5€ (~10%) to O'Brien & Zoë; ok?"
         with box.client("--allow-input") as c:
-            got = c.act(c.observe(), {"kind": "type", "text": text}, {"kind": "key", "keys": "enter"})
+            got = c.act(c.observe(), {"action": "type", "text": text}, {"action": "key", "keys": "enter"})
             assert not got.bad, got.data
         until(lambda: out.exists() and out.read_text(), "the program to read a line")
         assert out.read_text() == text, out.read_text()
@@ -104,20 +104,20 @@ def keymap_stays():
     with Sandbox() as box:
         app = box.fixture()
         with box.client("--allow-input") as c:
-            assert not c.act(c.observe(), click(), {"kind": "key", "keys": "tab"}).bad
+            assert not c.act(c.observe(), click(), {"action": "key", "keys": "tab"}).bad
             until(lambda: len(app.events("key")) == 2, "the tab")
             maps = len(app.events("keymap"))
-            got = c.act(c.observe(), {"kind": "type", "text": "Ann Lee, 12!"}, *[{"kind": "key", "keys": k} for k in ("tab", "enter", "ctrl+a", "f5", "alt+left", "z")])
+            got = c.act(c.observe(), {"action": "type", "text": "Ann Lee, 12!"}, *[{"action": "key", "keys": k} for k in ("tab", "enter", "ctrl+a", "f5", "alt+left", "z")])
             assert not got.bad, got.data
             until(lambda: len(app.events("key")) == 2 + 2 * 12 + 2 * 6, "the keys")
             assert len(app.events("keymap")) == maps, "a new keymap"
-            assert not c.act(c.observe(), {"kind": "type", "text": "€"}).bad
+            assert not c.act(c.observe(), {"action": "type", "text": "€"}).bad
             until(lambda: len(app.events("keymap")) > maps, "the test to notice a new keymap")
 
 
 def slow(n=2):
     """Steps that take about `n` seconds, then a click that must never happen."""
-    return [{"kind": "wait", "ms": 1000}] * n + [click()]
+    return [{"action": "wait", "ms": 1000}] * n + [click()]
 
 
 @test
@@ -153,7 +153,7 @@ def cancel_and_stop_mid_action():
 @test
 def emergency_stop():
     """`blooddive stop` works during a drag, and even when the server is frozen mid-press."""
-    drag = [{"kind": "drag", "x": 600, "y": 400, "to": {"x": 700, "y": 300}}] * 12
+    drag = [{"action": "drag", "x": 600, "y": 400, "to": {"x": 700, "y": 300}}] * 12
     with Sandbox() as box:
         app = box.fixture()
         try:
@@ -191,7 +191,7 @@ def emergency_stop():
 @test
 def stuck_key():
     """A server frozen or killed while it holds a key leaves no key pressed."""
-    keys = [{"kind": "key", "keys": "a"}] * 12
+    keys = [{"action": "key", "keys": "a"}] * 12
     def key_down(app):
         return any(kind == "key" for kind, _ in app.held())
     with Sandbox() as box:
@@ -224,7 +224,7 @@ def stuck_key():
 @test
 def lost_agent_and_lost_server():
     """Closing stdin or killing the server mid-drag leaves nothing pressed."""
-    drag = [{"kind": "drag", "x": 600, "y": 400, "to": {"x": 700, "y": 300}}] * 12
+    drag = [{"action": "drag", "x": 600, "y": 400, "to": {"x": 700, "y": 300}}] * 12
     with Sandbox() as box:
         app = box.fixture()
         for kill in (False, True):
@@ -281,10 +281,10 @@ def bad_requests():
         app = box.fixture()
         with box.client("--allow-input") as c:
             seen = c.observe()
-            good = {"kind": "wait", "ms": 1}
+            good = {"action": "wait", "ms": 1}
             for steps in ([], [good] * 13, [click({"x": 1280, "y": 5})], [click({"x": -1, "y": 5})], [click({"x": 1.5, "y": 5})],
-                          [{"kind": "exec", "text": "id"}], [{"kind": "type", "text": "a\nb"}], [{"kind": "type", "text": "a" * 257}],
-                          [{"kind": "key", "keys": "ctrl+nothing"}], [{"kind": "wait", "ms": 99999}], [{**good, "sudo": True}], "x"):
+                          [{"action": "exec", "text": "id"}], [{"action": "type", "text": "a\nb"}], [{"action": "type", "text": "a" * 257}],
+                          [{"action": "key", "keys": "ctrl+nothing"}], [{"action": "wait", "ms": 99999}], [{**good, "sudo": True}], "x"):
                 got = c.call("desktop_act", request_id="z", observation_id=seen.data["observation_id"], steps=steps)
                 assert got.bad and got.data["code"] == "invalid_argument", (steps, got.data)
             assert c.call("desktop_act", request_id="z", observation_id=999, steps=[good]).data["code"] == "observation_unknown"
@@ -352,7 +352,11 @@ def protocol():
     for version in ("2025-06-18", "2025-11-25"):
         with Client(version=version) as c:
             assert c.hello["result"]["protocolVersion"] == version and c.hello["result"]["serverInfo"]["name"] == "blooddive"
-            assert [t["name"] for t in c.ask("tools/list")["result"]["tools"]] == names
+            tools = c.ask("tools/list")["result"]["tools"]
+            assert [t["name"] for t in tools] == names
+            # Some model backends force fields into alphabetical order. What a step does must then come first.
+            step = tools[1]["inputSchema"]["properties"]["steps"]["items"]
+            assert step["required"] == [min(step["properties"])], step["required"]
             assert "error" in c.ask("no/such")
             assert c.close() == 0
     with Client(modern=True) as c:
@@ -598,7 +602,7 @@ class Desk:
             self.sent.append(((4 * x + 2 - window["x"], 4 * y + 2 - window["y"]), text))
             seen = look(client.act(seen, click({"x": x, "y": y})))
             seen = look(client.act(seen, click({"x": (terminal["x"] + terminal["width"] // 2) // 4, "y": (terminal["y"] + terminal["height"] // 2) // 4})))
-            look(client.act(seen, {"kind": "type", "text": text}, {"kind": "key", "keys": "enter"}))
+            look(client.act(seen, {"action": "type", "text": text}, {"action": "key", "keys": "enter"}))
             self.spans.append((t0, time.monotonic()))
         return wrong
 

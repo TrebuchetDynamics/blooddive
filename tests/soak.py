@@ -26,7 +26,7 @@ with Sandbox() as box:
             if clicks % 40 == 0:
                 assert done.picture().at(*PATCH) == app.marker
             if clicks % 10 == 0:  # A new size makes the server replace its picture, and this one its keymap.
-                assert not c.act(c.observe(max_width=500 + clicks), {"kind": "type", "text": chr(0x400 + clicks % 256)}).bad
+                assert not c.act(c.observe(max_width=500 + clicks), {"action": "type", "text": chr(0x400 + clicks % 256)}).bad
             seen = c.observe()
             if clicks == 80:  # Past the 64 observations it remembers.
                 early = cost(c.p.pid)
