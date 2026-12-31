@@ -36,6 +36,7 @@ Then print the settings for your agent and paste them in:
 build/blooddive connect opencode --allow-input
 ```
 
+[A desktop for each Pi or Orbi session](docs/ORBI.md) needs no setup per sandbox.
 [Setup for each agent](docs/SETUP.md), including a bug to know about in OpenCode 1.14.48.
 
 **Your agent keeps its other tools, such as a shell on your computer.** For an OpenCode 2 session that

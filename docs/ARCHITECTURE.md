@@ -13,6 +13,10 @@ agent ── MCP over stdio ── app ── desk ── Sway or Hyprland in a 
 | `app` | Command line and MCP server | Everything |
 | `fixture` | The test window | Not shipped |
 
+One file is not Blood: `integrations/pi/blooddive.ts`, because Pi loads extensions in TypeScript. It
+starts a sandbox and `blooddive mcp` for each Pi session, passes calls through, and decides nothing.
+[How to use it](ORBI.md).
+
 ## An action, step by step
 
 1. The main thread checks the arguments and queues one action. A second is refused as `busy`.

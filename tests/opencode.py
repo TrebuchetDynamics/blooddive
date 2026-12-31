@@ -54,7 +54,7 @@ class Model(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         try:
-            step = next_step(body, self.server.seen)
+            step = self.server.step(body, self.server.seen)
         except Exception as e:
             self.server.faults.append(repr(e))
             step = "failed"
@@ -79,7 +79,7 @@ def run(program, version, rules):
     """One task in a fresh home and sandbox. Returns the lines to print and whether all is well."""
     old = version.startswith("1.")
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model)
-    server.seen, server.faults = {}, []
+    server.step, server.seen, server.faults = next_step, {}, []
     seen = server.seen
     threading.Thread(target=server.serve_forever, daemon=True).start()
     with tempfile.TemporaryDirectory() as home, Sandbox() as box:
