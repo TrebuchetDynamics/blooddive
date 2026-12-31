@@ -126,6 +126,22 @@ test "chords parse or are refused" {
     for bad in ["", "ctrl+", "ctrl", "a+b", "ctrl+ctrl+a", "hyper+a", "ab"] { assert (try Chord.parse(bad)) is .Err(_) }
 }
 
+test "ordinary keys keep their codes, and a crowded keymap starts over" {
+    let usual = Keymap.usual()
+    let n = usual.syms.len()
+    assert usual.with([keysym_of(0x61), "Tab", "Return"]).syms == usual.syms
+    let more = usual.with([keysym_of(0x20ac)])
+    assert more.syms.len() == n + 1 && more.syms[0..n] == usual.syms[0..n]
+    let many: Vec<str> = []
+    for c in 0x400u32..0x400 + (MAX_KEYS - n).to_u32() { many.push(keysym_of(c)) }
+    assert usual.with(many).syms.len() == MAX_KEYS
+    // The euro sign goes; the usual keys stay where they were.
+    let again = more.with(many)
+    assert again.syms.len() == MAX_KEYS && again.syms[0..n] == usual.syms[0..n]
+    many.push(keysym_of(0x20ac))
+    assert usual.with(many).syms == many
+}
+
 test "keysyms cover every plane" {
     assert keysym_of(0x41) == "U0041"
     assert keysym_of(0x20ac) == "U20AC"
@@ -167,6 +183,18 @@ test "requests with unusable steps are refused" {
     }
     assert (try ActRequest.from_wire(ActWire { request_id: "r", observation_id: 1, steps: [] })) is .Err(_)
     assert (try std.json.decode<StepWire>("{\"kind\":\"move\",\"x\":1,\"y\":1,\"force\":true}")) is .Err(_)
+}
+
+priv fn why(s: StepWire) -> str {
+    match try ActRequest.from_wire(ActWire { request_id: "a", observation_id: 1, steps: [s.clone()] }) { .Ok(_) => "accepted", .Err(e) => e.message.clone() }
+}
+
+test "a refused step names the field and says what the step takes" {
+    assert why(StepWire { kind: "key", text: .Some("ctrl+a") }) == "step 'key' does not use 'text'; it takes keys, such as ctrl+s"
+    assert why(StepWire { kind: "drag", x: .Some(1), y: .Some(2) }) == "step 'drag' lacks a field; it takes x, y and to, such as {\"x\":10,\"y\":20}"
+    assert why(StepWire { kind: "click", x: .Some(1) }) == "step 'click' lacks a field; it takes x and y, and may take button and count"
+    assert why(StepWire { kind: "wait", ms: .Some(5), dy: .Some(1) }) == "step 'wait' does not use 'dy'; it takes ms"
+    assert why(StepWire { kind: "scroll", x: .Some(1), y: .Some(2), dx: .Some(1) }) == "accepted"
 }
 
 test "observe mode never admits an action" {

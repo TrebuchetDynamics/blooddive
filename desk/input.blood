@@ -7,14 +7,14 @@ pub struct Input {
     pub granted: bool,
     priv seat: u32, priv pointers: u32, priv keyboards: u32,
     /// One pointer per output, so coordinates never depend on the layout.
-    priv pointer: Option<(str, u32)>, priv keyboard: Option<u32>, priv keymap: blooddive.Keymap, priv sent_keys: u64,
+    priv pointer: Option<(str, u32)>, priv keyboard: Option<u32>, priv keymap: blooddive.Keymap,
     pub held: blooddive.Held, priv dir: str, priv start_ns: u64,
 }
 
 pub fn Input.none() -> Input {
     Input {
         granted: false, seat: 0, pointers: 0, keyboards: 0, pointer: .None, keyboard: .None, keymap: blooddive.Keymap { syms: [] },
-        sent_keys: 0, held: blooddive.Held.none(), dir: "", start_ns: 0,
+        held: blooddive.Held.none(), dir: "", start_ns: 0,
     }
 }
 
@@ -29,10 +29,10 @@ pub fn Input.open(mut w: Wayland, dir: str, deadline_ns: u64) -> Input
     let anchor = w.new_id()
     w.tx.begin(pointers, 0); w.tx.uint(seat); w.tx.uint(anchor); w.tx.end()
     let i = Input {
-        granted: true, seat, pointers, keyboards, pointer: .None, keyboard: .None, keymap: blooddive.Keymap { syms: [] }, sent_keys: 0,
+        granted: true, seat, pointers, keyboards, pointer: .None, keyboard: .None, keymap: blooddive.Keymap { syms: [] },
         held: blooddive.Held.none(), dir: dir.clone(), start_ns: std.sys.Clock.now(),
     }
-    i.load_keys(mut w, ["space"], deadline_ns)?
+    i.load_keys(mut w, blooddive.Keymap.usual().syms, deadline_ns)?
     let _ = w.roundtrip(deadline_ns)?
     std.time.sleep(std.time.millis(50))
     i
@@ -79,10 +79,8 @@ pub fn Input.notch(mut i: Input, mut w: Wayland, axis: u32, dir: i32) needs { st
 /// Makes sure the uploaded keymap can produce every one of `syms`.
 pub fn Input.load_keys(mut i: Input, mut w: Wayland, syms: [str], deadline_ns: u64)
     needs { FdSys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } fails { blooddive.Refusal } {
-    // Codes above 255 do not reach X11-era clients, so start over well before that.
-    if i.keymap.syms.len() + syms.len() > 240 { i.keymap.syms.clear(); i.sent_keys = 0 }
-    for s in syms { let _ = i.keymap.code(s) }
-    if i.keymap.syms.len() == i.sent_keys && i.keyboard.is_some() { return }
+    let next = i.keymap.with(syms)
+    if next.syms == i.keymap.syms && i.keyboard.is_some() { return }
     let kb = match i.keyboard {
         .Some(k) => k,
         .None => {
@@ -92,7 +90,7 @@ pub fn Input.load_keys(mut i: Input, mut w: Wayland, syms: [str], deadline_ns: u
             id
         }
     }
-    let text = i.keymap.text()
+    let text = next.text()
     let len = text.len() + 1
     let file = shared_file(i.dir, len)?
     defer std.sys.Fs.close_quiet(move file)
@@ -100,7 +98,7 @@ pub fn Input.load_keys(mut i: Input, mut w: Wayland, syms: [str], deadline_ns: u
     let ask = blooddive.Requests.new()
     ask.begin(kb, 0); ask.uint(1); ask.uint(len.to_u32()); ask.end()
     w.send_fd(ask, file, deadline_ns)?
-    i.sent_keys = i.keymap.syms.len()
+    i.keymap = next
 }
 
 pub fn Input.mods(mut i: Input, mut w: Wayland, mods: u32) {

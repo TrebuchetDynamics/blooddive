@@ -33,14 +33,14 @@ priv const ACT_SCHEMA: str = r#"{"type":"object","additionalProperties":false,"r
 "request_id":{"type":"string","minLength":1,"maxLength":64,"description":"A new id for each new action. Repeating an id returns the first result and does nothing."},
 "observation_id":{"type":"integer","description":"The observation whose picture you used. Coordinates are pixels of that picture."},
 "steps":{"type":"array","minItems":1,"maxItems":12,"items":{"type":"object","additionalProperties":false,"required":["kind"],"properties":{
-"kind":{"type":"string","enum":["move","click","drag","scroll","key","type","wait"]},
+"kind":{"type":"string","enum":["move","click","drag","scroll","key","type","wait"],"description":"What the step takes. move: x, y. click: x, y, button, count. drag: x, y, to. scroll: x, y, dx, dy. key: keys. type: text. wait: ms."},
 "x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},
 "to":{"type":"object","additionalProperties":false,"required":["x","y"],"properties":{"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0}},"description":"drag: where to let go."},
 "button":{"type":"string","enum":["left","middle","right"]},
 "count":{"type":"integer","minimum":1,"maximum":3,"description":"click: 2 for a double click."},
 "dx":{"type":"integer","minimum":-20,"maximum":20},"dy":{"type":"integer","minimum":-20,"maximum":20,"description":"scroll: wheel notches; positive is down."},
-"keys":{"type":"string","description":"key: one chord, such as enter, ctrl+s or alt+f4."},
-"text":{"type":"string","maxLength":256,"description":"type: ordinary text without line breaks; it goes to whatever has the keyboard."},
+"keys":{"type":"string","description":"key only: one chord, such as enter, ctrl+a or alt+f4."},
+"text":{"type":"string","maxLength":256,"description":"type only: ordinary text without line breaks; it goes to whatever has the keyboard."},
 "ms":{"type":"integer","minimum":1,"maximum":1000}}}},
 "return_observation":{"type":"boolean","default":true,"description":"Also return a new picture of the same region afterwards."}}}"#
 

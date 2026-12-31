@@ -65,6 +65,34 @@ pub const FIRST_KEY: u32 = 9
 
 pub struct Keymap { pub syms: Vec<str> }
 
+/// The most keys in one keymap. Codes above 255 do not reach X11-era clients.
+pub const MAX_KEYS: u64 = 240
+
+/// Every key an agent can name and every ASCII character. They are there from the start, always with the
+/// same codes: GTK 3 ignores a Tab or Enter that is new in a keymap it has just received.
+pub fn Keymap.usual() -> Keymap {
+    let k = Keymap { syms: [] }
+    for n in ["enter", "tab", "escape", "backspace", "delete", "insert", "home", "end", "pageup", "pagedown", "up", "down", "left", "right", "space", "menu",
+        "plus", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12"] {
+        if named_key(n) is .Some(sym) { let _ = k.code(sym) }
+    }
+    for c in 0x20u32..0x7f { let _ = k.code(keysym_of(c)) }
+    k
+}
+
+/// The keymap that can also produce `syms`. It keeps what it has while there is room.
+pub fn Keymap.with(k: Keymap, syms: [str]) -> Keymap {
+    for start in [k.syms.clone(), Keymap.usual().syms] {
+        let next = Keymap { syms: start.clone() }
+        for s in syms { let _ = next.code(s) }
+        if next.syms.len() <= MAX_KEYS { return next }
+    }
+    // One text with very many different characters needs the room of the usual keys.
+    let bare = Keymap { syms: [] }
+    for s in syms { let _ = bare.code(s) }
+    bare
+}
+
 /// The evdev code that produces `sym`, adding a key for it when there is none yet.
 pub fn Keymap.code(mut k: Keymap, sym: str) -> u32 {
     for i in 0..k.syms.len() { if k.syms[i] == sym { return FIRST_KEY - 8 + i.to_u32() } }

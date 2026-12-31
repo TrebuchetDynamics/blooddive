@@ -52,26 +52,39 @@ pub struct ActWire {
 
 priv fn bad(message: str) -> Refusal { Refusal.new(.InvalidArgument, message) }
 
-/// A field a step kind does not use is refused rather than ignored: it usually means the agent
-/// believes something will happen that will not.
-priv fn only(s: StepWire, point: bool, to: bool, click: bool, scroll: bool, keys: bool, text: bool, ms: bool) fails { Refusal } {
-    let extra = (!point && (s.x.is_some() || s.y.is_some())) || (!to && s.to.is_some())
-        || (!click && (s.button.is_some() || s.count.is_some())) || (!scroll && (s.dx.is_some() || s.dy.is_some()))
-        || (!keys && s.keys.is_some()) || (!text && s.text.is_some()) || (!ms && s.ms.is_some())
-    if extra { fail bad("step '${s.kind}' has a field it does not use") }
+/// What each kind of step takes. A refusal quotes it, so an agent can correct the step at once.
+priv fn takes(kind: str) -> str {
+    match kind {
+        "move" => "x and y", "click" => "x and y, and may take button and count", "drag" => "x, y and to, such as {\"x\":10,\"y\":20}",
+        "scroll" => "x and y, and dx or dy", "key" => "keys, such as ctrl+s", "type" => "text", _ => "ms",
+    }
 }
 
+/// A field a step kind does not use is refused rather than ignored: it usually means the agent
+/// believes something will happen that will not.
+priv fn only(s: StepWire, used: [str]) fails { Refusal } {
+    let given = [("x", s.x.is_some()), ("y", s.y.is_some()), ("to", s.to.is_some()), ("button", s.button.is_some()), ("count", s.count.is_some()),
+        ("dx", s.dx.is_some()), ("dy", s.dy.is_some()), ("keys", s.keys.is_some()), ("text", s.text.is_some()), ("ms", s.ms.is_some())]
+    for g in given {
+        let known = false
+        for u in used { if u == g.0 { known = true } }
+        if g.1 && !known { fail bad("step '${s.kind}' does not use '${g.0}'; it takes ${takes(s.kind)}") }
+    }
+}
+
+priv fn lacks(s: StepWire) -> Refusal { bad("step '${s.kind}' lacks a field; it takes ${takes(s.kind)}") }
+
 priv fn point_of(s: StepWire) -> ImagePoint fails { Refusal } {
-    let .Some(x) = s.x else { fail bad("step '${s.kind}' needs x and y") }
-    let .Some(y) = s.y else { fail bad("step '${s.kind}' needs x and y") }
+    let .Some(x) = s.x else { fail lacks(s) }
+    let .Some(y) = s.y else { fail lacks(s) }
     ImagePoint { x, y }
 }
 
 priv fn step_of(s: StepWire) -> Step fails { Refusal } {
     match s.kind {
-        "move" => { only(s, true, false, false, false, false, false, false)?; .Move { at: point_of(s)? } }
+        "move" => { only(s, ["x", "y"])?; .Move { at: point_of(s)? } }
         "click" => {
-            only(s, true, false, true, false, false, false, false)?
+            only(s, ["x", "y", "button", "count"])?
             let button: Button = match s.button.clone() ?? "left" {
                 "left" => .Left, "right" => .Right, "middle" => .Middle,
                 _ => fail bad("button must be left, right or middle"),
@@ -81,12 +94,12 @@ priv fn step_of(s: StepWire) -> Step fails { Refusal } {
             .Click { at: point_of(s)?, button, count }
         }
         "drag" => {
-            only(s, true, true, false, false, false, false, false)?
-            let .Some(to) = s.to else { fail bad("step 'drag' needs to") }
+            only(s, ["x", "y", "to"])?
+            let .Some(to) = s.to else { fail lacks(s) }
             .Drag { from: point_of(s)?, to: ImagePoint { x: to.x, y: to.y } }
         }
         "scroll" => {
-            only(s, true, false, false, true, false, false, false)?
+            only(s, ["x", "y", "dx", "dy"])?
             let dx = s.dx ?? 0
             let dy = s.dy ?? 0
             if dx < 0 - MAX_SCROLL || dx > MAX_SCROLL || dy < 0 - MAX_SCROLL || dy > MAX_SCROLL { fail bad("scroll is limited to $MAX_SCROLL notches") }
@@ -94,18 +107,18 @@ priv fn step_of(s: StepWire) -> Step fails { Refusal } {
             .Scroll { at: point_of(s)?, dx: dx.to_i32(), dy: dy.to_i32() }
         }
         "key" => {
-            only(s, false, false, false, false, true, false, false)?
-            let .Some(keys) = s.keys else { fail bad("step 'key' needs keys, such as ctrl+s") }
+            only(s, ["keys"])?
+            let .Some(keys) = s.keys else { fail lacks(s) }
             .Key { chord: Chord.parse(keys)? }
         }
         "type" => {
-            only(s, false, false, false, false, false, true, false)?
-            let .Some(text) = s.text else { fail bad("step 'type' needs text") }
+            only(s, ["text"])?
+            let .Some(text) = s.text else { fail lacks(s) }
             check_text(text)?
             .Type { text: text.clone() }
         }
         "wait" => {
-            only(s, false, false, false, false, false, false, true)?
+            only(s, ["ms"])?
             let ms = s.ms ?? 0
             if ms == 0 || ms > MAX_WAIT_MS { fail bad("ms must be 1 to $MAX_WAIT_MS") }
             .Wait { ms }
