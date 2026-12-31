@@ -50,6 +50,8 @@ click and type.
 | Claude Code | `blooddive connect claude` | `.mcp.json` in your project |
 | Codex | `blooddive connect codex` | `~/.codex/config.toml` |
 
+For Pi and Orbi there is an extension that also starts and ends the sandbox: [Pi and Orbi](ORBI.md).
+
 Use OpenCode 1.14.49 or newer. Version 1.14.48 drops every picture on Linux and says it "could not be
 resized" ([its issue 27109](https://github.com/anomalyco/opencode/issues/27109)).
 

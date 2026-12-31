@@ -17,6 +17,9 @@ On Ubuntu 24.04.5, kernel 7.0, Sway 1.9 with software rendering, x86_64:
 - OpenCode 2.7.0 on every change, and 1.19.6 by hand, through `tests/opencode.py`: discovery, tool
   calls, the picture arriving in the model's input, one real click, and the picture after it. With the
   rules in the README, OpenCode 2 offers the model no other tools. The model was a script.
+- Pi 1.10.0 with `integrations/pi/blooddive.ts`, by hand, through `tests/pi.py`: two sessions at once,
+  one real click, cancelling, a lost server, `kill -9`, and no `blooddive`. The model was a script. CI
+  does not run this, because it has no Pi.
 - Two scripted agents at work at the same time in two sandboxes, 20 rounds each: nothing meant for one
   reached the other (`two_desktops`).
 - MCP versions 2025-06-18, 2025-11-25 and 2026-07-28.
@@ -24,6 +27,7 @@ On Ubuntu 24.04.5, kernel 7.0, Sway 1.9 with software rendering, x86_64:
 ## Not tested
 
 - A real vision model using it.
+- An Orbi delivery with the Pi extension. Only its settings were checked, with Orbi 0.7.41's loader.
 - Claude Code and Codex. `connect` prints their settings; only the format was checked.
 - Hyprland 0.55 and 0.56. They store turned captures differently; that was read in their source.
 - Hyprland sandboxes on Intel or NVIDIA cards. NVIDIA's own driver needs devices a sandbox does not get.

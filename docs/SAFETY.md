@@ -21,6 +21,8 @@ Each rule below names the test that checks it, in `tests/e2e.py` unless it says 
 | BloodDive sends your own Hyprland two questions, about outputs and windows, and never a command | `looks_at_hyprland` |
 | While Hyprland asks you to allow a capture, there is a refusal and no picture | `tests/hyprland.py` |
 | Two agents working at once, each in its own sandbox, get only their own pictures, clicks, text, files, sockets and processes; ending one leaves the other at work | `two_desktops`; `two_desktops_can_fail` shows that a mix-up would be noticed |
+| A Pi session's desktop is gone within 5 seconds after Pi ends, also after `kill -9` of Pi and everything it started | `tests/pi.py` |
+| Cancelling in Pi stops the action and lets go; after a lost server nothing is repeated | `tests/pi.py` |
 | A sandbox reaches no network and none of your abstract sockets | `no_host_network` |
 | Ending a sandbox removes its files, follows no links and cannot be blocked | `sandbox_walls`, `stubborn_files` |
 | Discovery touches no desktop | `protocol` |
@@ -32,6 +34,9 @@ Each rule below names the test that checks it, in `tests/e2e.py` unless it says 
   your computer, outside the sandbox, and BloodDive cannot see or stop those. OpenCode 2 with `--auto`
   approves them without asking. [Two rules](../README.md#quick-start) take them away in OpenCode 2; in
   other agents, use their own permission settings.
+- **The Pi extension does not limit Pi's shell.** The agent starts programs in its sandbox with that
+  shell, and can run any other `blooddive` command there too, `resume` included. After `blooddive stop`,
+  end the Pi or Orbi session as well.
 - **Clicks have consequences inside the sandbox.** With `--share-rw`, the agent can change those files.
   BloodDive does not judge what a click means.
 - **A sandboxed program can fill `$XDG_RUNTIME_DIR`**, which is in memory and which your other programs
