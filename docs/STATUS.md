@@ -6,17 +6,19 @@
 
 On Ubuntu 24.04.5, kernel 7.0, Sway 1.9 with software rendering, x86_64:
 
-- 27 core tests and 24 end-to-end tests. The end-to-end client is Python, so protocol and pixels are
+- 27 core tests and 26 end-to-end tests. The end-to-end client is Python, so protocol and pixels are
   checked by code that shares nothing with BloodDive.
 - The same tests on Arch Linux (2026-12-31, Sway 1.12, bubblewrap 0.13.1, Clang 23.1.7), as a normal
   user in a podman container on that Ubuntu machine: `scripts/check-arch`.
 - Looking at Hyprland 0.57.2 with a graphics card, inside headless labwc in that container:
   `tests/hyprland.py`. Pictures equal `grim`'s on every pixel in all four rotations and at scales 1,
   1.25 and 1.5. CI has no graphics card, so it tests with a stand-in for Hyprland and skips this.
-- The same 24 end-to-end tests in Hyprland 0.57.2 sandboxes, in that container, on an AMD card.
+- The same 26 end-to-end tests in Hyprland 0.57.2 sandboxes, in that container, on an AMD card.
 - OpenCode 2.7.0 on every change, and 1.19.6 by hand, through `tests/opencode.py`: discovery, tool
   calls, the picture arriving in the model's input, one real click, and the picture after it. With the
   rules in the README, OpenCode 2 offers the model no other tools. The model was a script.
+- Two scripted agents at work at the same time in two sandboxes, 20 rounds each: nothing meant for one
+  reached the other (`two_desktops`).
 - MCP versions 2025-06-18, 2025-11-25 and 2026-07-28.
 
 ## Not tested
