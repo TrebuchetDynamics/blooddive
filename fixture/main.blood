@@ -103,6 +103,7 @@ priv fn serve(mut w: blooddive_desk.Wayland, path: str, dir: str, marker: u32, s
             }
         } else if m.object == keyboard && keyboard != 0 {
             match m.opcode {
+                0 => log(path, Line { event: "keymap" })?,
                 3 => log(path, Line { event: "key", code: m.word(2), down: m.word(3) == 1 })?,
                 4 => log(path, Line { event: "mods", code: m.word(1) })?,
                 _ => (),

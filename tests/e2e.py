@@ -98,6 +98,23 @@ def typed_text_reaches_a_real_program():
         assert out.read_text() == text, out.read_text()
 
 
+@test
+def keymap_stays():
+    """Ordinary keys and text need no new keymap: GTK 3 ignores a Tab that is new in the last one."""
+    with Sandbox() as box:
+        app = box.fixture()
+        with box.client("--allow-input") as c:
+            assert not c.act(c.observe(), click(), {"kind": "key", "keys": "tab"}).bad
+            until(lambda: len(app.events("key")) == 2, "the tab")
+            maps = len(app.events("keymap"))
+            got = c.act(c.observe(), {"kind": "type", "text": "Ann Lee, 12!"}, *[{"kind": "key", "keys": k} for k in ("tab", "enter", "ctrl+a", "f5", "alt+left", "z")])
+            assert not got.bad, got.data
+            until(lambda: len(app.events("key")) == 2 + 2 * 12 + 2 * 6, "the keys")
+            assert len(app.events("keymap")) == maps, "a new keymap"
+            assert not c.act(c.observe(), {"kind": "type", "text": "€"}).bad
+            until(lambda: len(app.events("keymap")) > maps, "the test to notice a new keymap")
+
+
 def slow(n=2):
     """Steps that take about `n` seconds, then a click that must never happen."""
     return [{"kind": "wait", "ms": 1000}] * n + [click()]

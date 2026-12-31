@@ -11,7 +11,10 @@ Sandboxes start on Arch Linux, which has no `/media`.
 
 `sandbox start --wm hyprland` gives an agent a disposable Hyprland desktop.
 
-A real vision model has used a sandbox: DeepSeek V4.1 Flash 1214 through OpenCode 2, 10 clicks of 10.
+A real vision model has finished a task in a sandbox: DeepSeek V4.1 Flash 1214 through OpenCode 2 placed an
+order in a form in 14 of 15 runs.
+
+Tab and other keys work in GTK 3 programs right after new text. A refused step says which field is wrong.
 
 `integrations/pi/blooddive.ts` gives each Pi session, and so each Orbi agent, its own desktop.
 

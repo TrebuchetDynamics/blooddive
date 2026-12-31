@@ -50,6 +50,12 @@ open on, and makes headless outputs inside Hyprland. Its runtime directory appea
 `/run/bd`, because Hyprland's socket name is long and a socket path holds 107 characters. Hyprland would
 keep a dead program's key pressed; the setting `release_pressed_on_close` makes it send a key-up.
 
+## Keys
+
+BloodDive brings its own keymap, so the person's layout never matters. It holds every key an agent can name and
+all of ASCII from the start. Other characters are added when needed. GTK 3 ignores a shortcut key, such as Tab,
+that is new in the keymap it received last.
+
 ## Coordinates
 
 An agent points at pixels of the picture it was given. `View` maps the centre of that pixel to an

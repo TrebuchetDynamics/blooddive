@@ -1,0 +1,86 @@
+#!/usr/bin/python3
+"""An order form for tests/model.py. It runs inside a sandbox and needs GTK 3 for Python.
+
+Usage: form.py DIR KIND SEED
+KIND is `empty`, `wrong` (starts with other values) or `error` (the first Save loses one field and says
+which). Each confirmed order becomes a line in DIR/orders, and each key or button press one in DIR/input.
+"""
+import json, os, pathlib, random, sys, time
+
+os.environ["NO_AT_BRIDGE"] = "1"  # A sandbox has no accessibility bus.
+DELIVERY = ["Standard", "Express", "Pick up in store", "Evening"]
+FIRST = ["Marta", "Owen", "Priya", "Tomas", "Ingrid", "Kofi", "Lucia", "Henrik"]
+LAST = ["Alvarez", "Brennan", "Castellano", "Dahl", "Eriksen", "Fontaine", "Okafor", "Whitlock"]
+
+
+def order(seed):
+    """The values asked for. tests/model.py uses this too."""
+    rng = random.Random(seed)
+    return {"name": f"{rng.choice(FIRST)} {rng.choice(LAST)}", "quantity": rng.randint(2, 89), "delivery": rng.choice(DELIVERY[1:]), "gift_wrap": rng.random() < 0.5}
+
+
+def main(where, kind, seed):
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gdk, Gtk
+
+    where = pathlib.Path(where)
+    asked = order(seed)
+    window = Gtk.Window(title="Order")
+    grid = Gtk.Grid(row_spacing=14, column_spacing=14, margin=40)
+    window.add(grid)
+    name, quantity = Gtk.Entry(width_chars=30), Gtk.SpinButton.new_with_range(0, 99, 1)
+    delivery, wrap = Gtk.ComboBoxText(), Gtk.CheckButton(label="Gift wrap")
+    for d in DELIVERY:
+        delivery.append_text(d)
+    delivery.set_active(0)
+    save, problem = Gtk.Button(label="Save"), Gtk.Label(xalign=0)
+    for row, (label, field) in enumerate([("Name", name), ("Quantity", quantity), ("Delivery", delivery), ("", wrap), ("", save), ("", problem)]):
+        grid.attach(Gtk.Label(label=label, xalign=1), 0, row, 1, 1)
+        grid.attach(field, 1, row, 1, 1)
+    if kind == "wrong":
+        name.set_text("Bernard Quill")
+        quantity.set_value(asked["quantity"] + 7)
+        wrap.set_active(not asked["gift_wrap"])
+    lose = [random.Random(seed).choice(["Name", "Quantity"])] if kind == "error" else []
+
+    def pressed(_, event):
+        if event.type in (Gdk.EventType.KEY_PRESS, Gdk.EventType.BUTTON_PRESS):
+            with open(where / "input", "a") as f:
+                f.write(f"{time.time()}\n")
+        return False
+
+    def saved(_):
+        problem.set_text("")
+        if lose:
+            field = lose.pop()
+            name.set_text("") if field == "Name" else quantity.set_value(0)
+            return problem.set_text(f"Not saved: {field} was not received. Enter it again.")
+        got = {"name": name.get_text(), "quantity": quantity.get_value_as_int(), "delivery": delivery.get_active_text(), "gift_wrap": wrap.get_active()}
+        if not got["name"] or not got["quantity"]:
+            return problem.set_text("Not saved: Name and Quantity are needed.")
+        ask = Gtk.MessageDialog(transient_for=window, modal=True, message_type=Gtk.MessageType.QUESTION, buttons=Gtk.ButtonsType.NONE, text="Place this order?")
+        ask.add_buttons("Go back", Gtk.ResponseType.CANCEL, "Place order", Gtk.ResponseType.OK)
+        ask.connect("event", pressed)
+        answer = ask.run()
+        ask.destroy()
+        if answer != Gtk.ResponseType.OK:
+            return
+        got["number"] = random.SystemRandom().randint(100000, 999999)
+        with open(where / "orders", "a") as f:
+            f.write(json.dumps(got) + "\n")
+        window.remove(grid)
+        done = Gtk.Label()
+        done.set_markup(f"<span size='x-large'>Thank you. Your order number is {got['number']}.</span>")
+        window.add(done)
+        window.show_all()
+
+    window.connect("event", pressed)
+    window.connect("destroy", Gtk.main_quit)
+    save.connect("clicked", saved)
+    window.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main(sys.argv[1], sys.argv[2], int(sys.argv[3]))
