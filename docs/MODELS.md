@@ -63,3 +63,30 @@ In one more run a person's `blooddive stop` came right after the model's first i
 after the command returned, the model's further calls were refused, and no order was placed.
 
 Repeat it with `OPENCODE=$(scripts/fetch-opencode) python3 tests/model.py --tasks`. It stops at 3 US dollars.
+
+## Two agents at once
+
+2026-12-31, deepseek/deepseek-v4.1-flash-1214, OpenCode 2.7.0, provider `openrouter`. Two OpenCode processes, each with its
+own home, BloodDive server and Sway sandbox, started together and placed different orders in the form above. Every
+value differed between the two.
+
+**10 of 10 sessions finished.** **No form ever held a value meant for the other**, and no agent said the other's order number.
+The form writes down every value its fields ever hold.
+
+| Pair | Finished | Both acting | Both waiting for the model | Model calls | Cost | Seconds |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 2 of 2 | 4.0 s | 5.0 s | 7 and 7 | $0.0031 | 8 |
+| 2 | 2 of 2 | 4.7 s | 6.9 s | 7 and 7 | $0.0034 | 11 |
+| 3 | 2 of 2 | 5.8 s | 7.5 s | 9 and 7 | $0.0036 | 10 |
+| 4 | 2 of 2 | 7.4 s | 9.4 s | 8 and 9 | $0.0043 | 14 |
+| 5 | 2 of 2 | 6.9 s | 9.4 s | 9 and 9 | $0.0043 | 14 |
+
+"Both acting" is the time between the first and last action that the two sessions share.
+
+In one more pair, the first agent was asked to fill in one field and end its session with `session_stop`. The other
+went on acting after that and finished.
+
+To show that a mix-up would be noticed, one last pair got each other's desktops on purpose. The check reported both
+forms.
+
+Repeat it with `OPENCODE=$(scripts/fetch-opencode) python3 tests/model.py --pair`. It stops at 3 US dollars.

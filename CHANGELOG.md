@@ -12,7 +12,7 @@ Sandboxes start on Arch Linux, which has no `/media`.
 `sandbox start --wm hyprland` gives an agent a disposable Hyprland desktop.
 
 A real vision model has finished a task in a sandbox: DeepSeek V4.1 Flash 1214 through OpenCode 2 placed an
-order in a form in 15 of 15 runs.
+order in a form in 15 of 15 runs. Two of them at once, each on its own desktop, finished 10 of 10.
 
 Tab and other keys work in GTK 3 programs right after new text. A refused step says which field is wrong.
 
