@@ -6,14 +6,16 @@
 
 On Ubuntu 24.04.5, kernel 7.0, Sway 1.9 with software rendering, x86_64:
 
-- 29 core tests and 27 end-to-end tests. The end-to-end client is Python, so protocol and pixels are
+- 34 core tests and 29 end-to-end tests. The end-to-end client is Python, so protocol and pixels are
   checked by code that shares nothing with BloodDive.
-- The same tests on Arch Linux (2026-12-31, Sway 1.12, bubblewrap 0.13.1, Clang 23.1.7), as a normal
+- The same tests on Arch Linux (2026-12-31, Sway 1.12, i3 4.25.1, Xvfb 26.1, bubblewrap 0.13.1, Clang 23.1.7), as a normal
   user in a podman container on that Ubuntu machine: `scripts/check-arch`.
 - Looking at Hyprland 0.57.2 with a graphics card, inside headless labwc in that container:
   `tests/hyprland.py`. Pictures equal `grim`'s on every pixel in all four rotations and at scales 1,
   1.25 and 1.5. CI has no graphics card, so it tests with a stand-in for Hyprland and skips this.
 - The same 27 end-to-end tests in Hyprland 0.57.2 sandboxes, in that container, on an AMD card.
+- Looking at i3 4.23 sandboxes on Xvfb 21.1: `looks_at_i3` compares pixels and windows with a test window that
+  speaks X11 itself, and six other tests run again in i3 sandboxes. A GTK 3 program was looked at by hand.
 - OpenCode 2.7.0 on every change, and 1.19.6 by hand, through `tests/opencode.py`: discovery, tool
   calls, the picture arriving in the model's input, one real click, and the picture after it. With the
   rules in the README, OpenCode 2 offers the model no other tools. The model was a script.
@@ -26,7 +28,7 @@ On Ubuntu 24.04.5, kernel 7.0, Sway 1.9 with software rendering, x86_64:
 - The same agent with 1, 2 and 4 at once: 30 of 30 sessions finished, and a
   look took 12.3 ms beside three others and 10.8 ms alone.
   [Time, tokens, memory and processor use](BENCHMARKS.md#an-agent-at-work).
-- Pi 1.10.0 with `integrations/pi/blooddive.ts`, by hand, through `tests/pi.py`: two sessions at once,
+- Pi 1.10.0 and Pi-Bolt 1.7.3 with `integrations/pi/blooddive.ts`, by hand, through `tests/pi.py`: two sessions at once,
   one real click, cancelling, a lost server, `kill -9`, and no `blooddive`. The model was a script. CI
   does not run this, because it has no Pi.
 - Orbi with the Pi extension and GPT-6.3 Astra: an implementer tested the quantity fix and an
@@ -50,6 +52,10 @@ On Ubuntu 24.04.5, kernel 7.0, Sway 1.9 with software rendering, x86_64:
 
 ## Known limits
 
+- An i3 sandbox can be looked at, but takes no input
+  ([#20](https://github.com/TrebuchetDynamics/blooddive/issues/20)). It has one output without scale or
+  rotation, and pictures never show the pointer. X11 does not wait for programs, so a window that has just
+  opened or changed may be in the list before it has drawn itself.
 - Sandboxes have no network. Sharing the host's would also expose X11 and D-Bus to them.
 - Mirrored (`flipped`) outputs are left out: Sway's software renderer draws no windows on them, so
   the geometry could not be checked.

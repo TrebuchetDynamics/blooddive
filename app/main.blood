@@ -41,7 +41,7 @@ priv fn run(cmd: Command) -> u8 needs { std.sys.Host, std.os.Libc, blooddive_des
                 (std.num.parse_u64(side[0])?, std.num.parse_u64(side[1])?)
             } catch { _ => fail blooddive.Refusal.new(.InvalidArgument, "write --size as WIDTHxHEIGHT, such as 1280x720") }
             if w > 100_000 || h > 100_000 { fail blooddive.Refusal.new(.InvalidArgument, "the size is out of range") }
-            let wm: blooddive_desk.Wm = match a.wm { "sway" => .Sway, "hyprland" => .Hyprland, _ => fail blooddive.Refusal.new(.InvalidArgument, "--wm must be sway or hyprland") }
+            let wm: blooddive_desk.Wm = match a.wm { "sway" => .Sway, "hyprland" => .Hyprland, "i3" => .I3, _ => fail blooddive.Refusal.new(.InvalidArgument, "--wm must be sway, hyprland or i3") }
             let s = blooddive_desk.Sandbox.start(blooddive_desk.SandboxPlan {
                 name: a.name.clone(), wm, width: w.to_u32(), height: h.to_u32(), scale: a.scale.clone(), transform: a.transform.clone(),
                 outputs: a.outputs, share: a.share.clone(), share_rw: a.share_rw.clone(),

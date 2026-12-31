@@ -8,6 +8,8 @@ Arch and Omarchy: `sudo pacman -S --needed sway bubblewrap clang lld`. This inst
 window manager, because a sandbox runs Sway inside unless you ask for Hyprland; it does not change the
 desktop you log in to. For Hyprland sandboxes add `labwc`.
 
+For i3 sandboxes, and for `scripts/check`, add `i3-wm xvfb` on Ubuntu or `i3-wm xorg-server-xvfb` on Arch.
+
 `tests/model.py --tasks` also needs GTK 3 for the system's Python. Ubuntu: `sudo apt install python3-gi
 gir1.2-gtk-3.0`. Arch: `sudo pacman -S --needed python-gobject gtk3`. BloodDive itself does not need it.
 
@@ -40,6 +42,9 @@ write there. What programs print goes to `~/programs.log` inside the sandbox.
 on Omarchy. It needs Hyprland 0.57 or newer, `labwc`, and a graphics card that `/dev/dri/renderD*`
 offers. It uses BloodDive's own settings, not yours. Hyprland accepts only sizes that the scale divides
 into whole numbers, such as 1200x720 at 1.5. Its [walls are weaker](SAFETY.md#what-it-does-not-protect).
+
+`blooddive sandbox start --wm i3` runs i3 on an X server of its own, to see how a program looks there. So far an
+agent can only look: leave out `--allow-input`.
 
 ## Connect an agent
 

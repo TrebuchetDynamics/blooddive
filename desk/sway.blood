@@ -1,9 +1,9 @@
-/// The Sway IPC client. It asks; only the sandbox launcher ever runs a command.
+/// The IPC client for Sway and i3, which speak the same protocol. It asks; only the sandbox launcher ever runs a command.
 namespace blooddive_desk
 
 pub linear struct Sway { priv fd: std.os.Fd }
 
-pub fn Sway.connect(path: str) -> Sway needs { std.os.Libc } fails { blooddive.Refusal } { Sway { fd: dial(path, "Sway")? } }
+pub fn Sway.connect(path: str, what: str) -> Sway needs { std.os.Libc } fails { blooddive.Refusal } { Sway { fd: dial(path, what)? } }
 
 pub fn Sway.close(move s: Sway) needs { std.sys.Net } {
     let Sway { fd } = move s
@@ -23,7 +23,7 @@ pub fn Sway.ask(s: Sway, ask: blooddive.SwayAsk, payload: str, deadline_ns: u64)
     let n = blooddive.sway_reply_len(head.view_of(), ask)?
     let body = std.bytes.Bytes.with_capacity(n)
     while body.len() < n { recv_some(s.fd, mut body, n - body.len(), deadline_ns)? }
-    body.to_str() catch { _ => fail lost("Sway's reply is not UTF-8") }
+    body.to_str() catch { _ => fail lost("the window manager's reply is not UTF-8") }
 }
 
 pub fn Sway.snapshot(s: Sway, deadline_ns: u64) -> blooddive.Snapshot
@@ -31,4 +31,12 @@ pub fn Sway.snapshot(s: Sway, deadline_ns: u64) -> blooddive.Snapshot
     let outputs = blooddive.parse_outputs(s.ask(.GetOutputs, "", deadline_ns)?)?
     let windows = blooddive.parse_tree(s.ask(.GetTree, "", deadline_ns)?)?
     blooddive.Snapshot { outputs, windows }
+}
+
+/// The same for i3. It hands its changes to the X server only after answering, so the output list,
+/// asked for last, also shows that the tree's changes are on their way to the screen.
+pub fn Sway.i3_snapshot(s: Sway, deadline_ns: u64) -> blooddive.Snapshot
+    needs { std.os.Libc, std.sys.Clock, std.sys.Net } fails { blooddive.Refusal } {
+    let tree = s.ask(.GetTree, "", deadline_ns)?
+    blooddive.parse_i3(s.ask(.GetOutputs, "", deadline_ns)?, tree)?
 }

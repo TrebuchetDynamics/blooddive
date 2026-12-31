@@ -47,12 +47,7 @@ priv fn render_node() -> str needs { std.sys.Fs } fails { blooddive.Refusal } {
 
 priv fn hypr_launch(p: SandboxPlan, run: str) -> Launch needs { std.sys.Fs } fails { blooddive.Refusal } {
     let node = render_node()?
-    // Where the sandbox's PATH looks.
-    for name in ["Hyprland", "labwc"] {
-        let found = false
-        for d in ["/usr/local/bin", "/usr/bin", "/bin"] { if std.sys.Fs.exists("$d/$name") catch { _ => false } { found = true } }
-        if !found { fail blooddive.Refusal.new(.UnsupportedCapability, "$name is not installed; a Hyprland sandbox needs hyprland and labwc") }
-    }
+    need_programs(["Hyprland", "labwc"], "a Hyprland sandbox needs hyprland and labwc")?
     Launch {
         args: ["--dev-bind", node.clone(), node.clone(), "--bind", run.clone(), HYPR_RUN],
         // labwc ends when Hyprland does, and the sandbox with it.

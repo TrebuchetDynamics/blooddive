@@ -1,6 +1,6 @@
 /// Disposable desktops.
 ///
-/// A sandbox is a headless Sway or Hyprland inside `bwrap`, in its own PID, IPC, user and network
+/// A sandbox is a headless Sway, Hyprland or i3 inside `bwrap`, in its own PID, IPC, user and network
 /// namespaces.
 /// It sees the system read-only, an empty home, and nothing of the person's desktop: no host
 /// runtime directory, D-Bus, display or environment. It has no network, because sharing the host's
@@ -13,6 +13,8 @@ namespace blooddive_desk
 
 /// The home inside a sandbox. It is in memory and gone afterwards.
 priv const AGENT_HOME: str = "/home/agent"
+/// Where a sandbox looks for programs.
+pub const SANDBOX_PATH: str = "/usr/local/bin:/usr/bin:/bin"
 /// Where a sandbox sees its window manager's configuration.
 priv const CONF: str = "/run/blooddive.conf"
 /// The most each in-memory directory of a sandbox may hold.
@@ -20,9 +22,9 @@ priv const TMPFS_BYTES: u64 = 1_073_741_824
 
 /// The window manager a sandbox runs.
 @derive(Copy, Eq, Show, std.Json)
-pub enum Wm { Sway, Hyprland }
+pub enum Wm { Sway, Hyprland, I3 }
 
-pub fn Wm.label(w: Wm) -> str { match w { .Sway => "sway", .Hyprland => "hyprland" } }
+pub fn Wm.label(w: Wm) -> str { match w { .Sway => "sway", .Hyprland => "hyprland", .I3 => "i3" } }
 
 pub struct SandboxPlan {
     pub name: str, pub wm: Wm = .Sway, pub width: u32 = 1280, pub height: u32 = 720, pub scale: str = "1", pub transform: str = "normal",
@@ -115,8 +117,12 @@ pub fn Sandbox.target(s: Sandbox) -> Target needs { std.sys.Env, std.sys.Fs } fa
 }
 
 priv fn target_in(s: Sandbox, dir: str) -> Target {
-    let facts: Facts = match s.wm { .Sway => .Sway { path: "$dir/run/sway.sock" }, .Hyprland => .Hyprland { path: "$dir/$HYPR_LINK/.socket.sock" } }
-    Target { wayland: "$dir/run/wayland-1", facts, sandbox: .Some(s.clone()) }
+    let facts: Facts = match s.wm {
+        .Sway => .Sway { path: "$dir/run/sway.sock" },
+        .Hyprland => .Hyprland { path: "$dir/$HYPR_LINK/.socket.sock" },
+        .I3 => .I3 { path: "$dir/run/i3.sock" },
+    }
+    Target { pixels: if s.wm is .I3 { "$dir/run/$X11_DIR/X0" } else { "$dir/run/wayland-1" }, facts, sandbox: .Some(s.clone()) }
 }
 
 priv fn sway_config(p: SandboxPlan) -> str {
@@ -171,10 +177,15 @@ priv fn bwrap_args(p: SandboxPlan, l: Launch, run: str, conf: str, home: str) ->
     for x in l.args { a.push(x.clone()) }
     a.push("--clearenv")
     let vars: Vec<(str, str)> = [
-        ("PATH", "/usr/local/bin:/usr/bin:/bin"), ("LANG", "C.UTF-8"), ("HOME", AGENT_HOME), ("XDG_SESSION_TYPE", "wayland"),
-        ("WLR_BACKENDS", "headless"), ("WLR_LIBINPUT_NO_DEVICES", "1"), ("GDK_BACKEND", "wayland"), ("QT_QPA_PLATFORM", "wayland"),
-        ("MOZ_ENABLE_WAYLAND", "1"),
+        ("PATH", SANDBOX_PATH), ("LANG", "C.UTF-8"), ("HOME", AGENT_HOME),
     ]
+    let session: Vec<(str, str)> = if p.wm is .I3 { [("XDG_SESSION_TYPE", "x11"), ("GDK_BACKEND", "x11"), ("QT_QPA_PLATFORM", "xcb")] } else {
+        [
+            ("XDG_SESSION_TYPE", "wayland"), ("WLR_BACKENDS", "headless"), ("WLR_LIBINPUT_NO_DEVICES", "1"), ("GDK_BACKEND", "wayland"),
+            ("QT_QPA_PLATFORM", "wayland"), ("MOZ_ENABLE_WAYLAND", "1"),
+        ]
+    }
+    for v in session { vars.push(v.clone()) }
     for v in l.vars { vars.push(v.clone()) }
     for v in vars { a.push("--setenv"); a.push(v.0.clone()); a.push(v.1.clone()) }
     a.push("--chdir"); a.push(AGENT_HOME.clone())
@@ -184,6 +195,15 @@ priv fn bwrap_args(p: SandboxPlan, l: Launch, run: str, conf: str, home: str) ->
 
 priv fn check_share(d: str) fails { blooddive.Refusal } {
     if !d.starts_with("/") || d == "/" { fail blooddive.Refusal.new(.InvalidArgument, "share an absolute path other than /") }
+}
+
+/// Refuses unless a sandbox can find each program.
+priv fn need_programs(names: [str], why: str) needs { std.sys.Fs } fails { blooddive.Refusal } {
+    for name in names {
+        let found = false
+        for d in SANDBOX_PATH.split(":") { if std.sys.Fs.exists("$d/$name") catch { _ => false } { found = true } }
+        if !found { fail blooddive.Refusal.new(.UnsupportedCapability, "$name is not installed; $why") }
+    }
 }
 
 /// Whether this system lets a normal user create the namespaces a sandbox needs. Ubuntu 24.04
@@ -205,6 +225,7 @@ pub fn Sandbox.start(p: SandboxPlan) -> Sandbox
     if blooddive.Turn.from_sway(p.transform) is .None { fail blooddive.Refusal.new(.InvalidArgument, "transform must be normal, 90, 180 or 270") }
     let scale = std.num.parse_f64(p.scale) catch { _ => 0.0 }
     if !(scale >= 0.5 && scale <= 4.0) { fail blooddive.Refusal.new(.InvalidArgument, "scale must be 0.5 to 4") }
+    if p.wm is .I3 && (scale != 1.0 || p.transform != "normal" || p.outputs != 1) { fail blooddive.Refusal.new(.InvalidArgument, "an i3 sandbox has one output, without scale or rotation") }
     let root = root_dir(true)?
     let dir = "$root/${p.name}"
     // Creating the directory is the claim: two starts of one name cannot both succeed.
@@ -224,12 +245,13 @@ priv fn launch(p: SandboxPlan, dir: str) -> Sandbox
     let run = "$dir/run"
     let conf = "$dir/wm.conf"
     let log = "$dir/wm.log"
-    let l = match p.wm { .Sway => sway_launch(p, run), .Hyprland => hypr_launch(p, run)? }
+    let l = match p.wm { .Sway => sway_launch(p, run), .Hyprland => hypr_launch(p, run)?, .I3 => i3_launch(p, run)? }
     let shared = p.share.clone()
     for d in p.share_rw { shared.push("$d (writable)") }
     try {
         std.sys.Fs.create_dir_mode(run, 0o700)?
-        std.sys.write_text(conf, match p.wm { .Sway => sway_config(p), .Hyprland => hypr_config(p) })?
+        if p.wm is .I3 { std.sys.Fs.create_dir_mode("$run/$X11_DIR", 0o700)? }
+        std.sys.write_text(conf, match p.wm { .Sway => sway_config(p), .Hyprland => hypr_config(p), .I3 => i3_config(run) })?
     } catch { _ => fail blooddive.Refusal.new(.ResourceLimit, "cannot prepare $dir") }
     let cmd = std.sys.command("bwrap")
     cmd.args = bwrap_args(p, l, run, conf, env("HOME"))?
@@ -249,7 +271,11 @@ priv fn launch(p: SandboxPlan, dir: str) -> Sandbox
         if first_child(outer) is .Some(pid) {
             if proc_stat(pid) is .Some(st) {
                 let s = Sandbox { name: p.name.clone(), wm: p.wm, init_pid: pid, init_start: st.1, shared: shared.clone() }
-                let up = match p.wm { .Sway => answers(s, dir), .Hyprland => match try hypr_ready(s, p, dir) { .Ok(b) => b, .Err(e) => { s.kill(); fail e } } }
+                let up = match p.wm {
+                    .Sway => answers(s, dir),
+                    .Hyprland => match try hypr_ready(s, p, dir) { .Ok(b) => b, .Err(e) => { s.kill(); fail e } }
+                    .I3 => match try i3_ready(s, p, dir) { .Ok(b) => b, .Err(e) => { s.kill(); fail e } }
+                }
                 if up {
                     std.sys.Fs.write_atomic("$dir/state.json", std.bytes.of_str(std.json.encode(s))) catch { _ => { s.kill(); fail blooddive.Refusal.new(.ResourceLimit, "cannot record the sandbox") } }
                     return s
@@ -332,13 +358,15 @@ pub fn Sandbox.run(s: Sandbox, argv: [str])
     } catch { _ => fail blooddive.Refusal.new(.ResourceLimit, "cannot write the launch script") }
     let deadline = std.sys.Clock.now() + 2_000 * MS
     if s.wm is .Hyprland { return hypr_run(s, name, deadline)? }
-    let sway = Sway.connect("$run/sway.sock")?
+    let t = s.target()?
+    let (socket, how) = if s.wm is .I3 { ("i3.sock", "exec --no-startup-id") } else { ("sway.sock", "exec") }
+    let sway = Sway.connect("$run/$socket", t.facts.label())?
     // The sandbox can swap its socket for a link to the person's own Sway. Ask the kernel who
     // answers before sending a command. Then the script, too, can only run inside the sandbox.
     let got = try {
-        check_peer(s.target()?, sway.peer()?)?
-        sway.ask(.RunCommand, "exec sh $script", deadline)?
+        check_peer(t, sway.peer()?)?
+        sway.ask(.RunCommand, "$how sh $script", deadline)?
     }
     Sway.close(move sway)
-    if !got?.contains("\"success\": true") { fail blooddive.Refusal.new(.DispatchFailed, "Sway refused to start the program") }
+    if !got?.replace(" ", "").contains("\"success\":true") { fail blooddive.Refusal.new(.DispatchFailed, "${t.facts.label()} refused to start the program") }
 }
