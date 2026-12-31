@@ -15,6 +15,9 @@ in a private directory, so they never touch your desktop or your own BloodDive s
 fill in a form, and `--pair` lets two do so at once. They use your own OpenRouter key from OpenCode and spend real
 money: 1, 4 and 3 US cents on 2026-12-31, and never more than 2, 3 and 3 US dollars.
 
+`tests/measure.py` measures time, tokens, memory and processor use with 1, 2 and 4 agents at once. It cost 7 US
+cents on 2026-12-31, and never more than 6 US dollars. `--scripted` runs only its free part.
+
 - Rules about what an agent may do belong in `core`, with a test there.
 - A new claim in `docs/SAFETY.md` needs a test that fails without it.
 - Test input against what an application received, not against what BloodDive reports.

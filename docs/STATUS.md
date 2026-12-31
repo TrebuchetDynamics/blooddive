@@ -23,6 +23,9 @@ On Ubuntu 24.04.5, kernel 7.0, Sway 1.9 with software rendering, x86_64:
   [Numbers, and an earlier failure](MODELS.md). `tests/model.py` repeats this by hand and costs money.
 - Two of these agents at the same time, each on its own desktop, with different orders: 10 of 10 sessions
   finished, and no form ever held a value meant for the other.
+- The same agent with 1, 2 and 4 at once: 30 of 30 sessions finished, and a
+  look took 12.3 ms beside three others and 10.8 ms alone.
+  [Time, tokens, memory and processor use](BENCHMARKS.md#an-agent-at-work).
 - Pi 1.10.0 with `integrations/pi/blooddive.ts`, by hand, through `tests/pi.py`: two sessions at once,
   one real click, cancelling, a lost server, `kill -9`, and no `blooddive`. The model was a script. CI
   does not run this, because it has no Pi.

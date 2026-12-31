@@ -14,6 +14,8 @@ Sandboxes start on Arch Linux, which has no `/media`.
 A real vision model has finished a task in a sandbox: DeepSeek V4.1 Flash 1214 through OpenCode 2 placed an
 order in a form in 15 of 15 runs. Two of them at once, each on its own desktop, finished 10 of 10.
 
+The benchmarks show what an agent at work costs, with 1, 2 and 4 at once.
+
 Tab and other keys work in GTK 3 programs right after new text. A refused step says which field is wrong.
 
 A step of `desktop_act` says what it does in `action`, which was called `kind`. Some model backends could not send
