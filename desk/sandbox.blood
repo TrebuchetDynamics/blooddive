@@ -115,10 +115,28 @@ priv fn sway_config(p: SandboxPlan) -> str {
     out
 }
 
-priv fn bwrap_args(p: SandboxPlan, run: str, conf: str, home: str) -> Vec<str> fails { blooddive.Refusal } {
+/// The directories a sandbox sees empty. Some systems lack `/mnt`, `/media` or `/root`, and `bwrap`
+/// cannot create a missing one on a read-only system. Only one that is certainly absent is skipped.
+priv fn hidden_dirs() -> Vec<str> needs { std.sys.Fs } fails { blooddive.Refusal } {
+    let out: Vec<str> = []
+    for d in ["/tmp", "/run", "/home", "/mnt", "/media", "/root"] {
+        match try std.sys.Fs.lstat(d) {
+            .Ok(_) => out.push(d.clone()),
+            .Err(e) => {
+                if !(e.kind is .NotFound) { fail blooddive.Refusal.new(.UnsupportedCapability, "cannot tell whether $d exists, so it cannot be hidden from a sandbox") }
+                if d == "/tmp" || d == "/run" || d == "/home" { fail blooddive.Refusal.new(.UnsupportedCapability, "a sandbox needs $d, and this system has none") }
+            }
+        }
+    }
+    out
+}
+
+priv fn bwrap_args(p: SandboxPlan, run: str, conf: str, home: str) -> Vec<str> needs { std.sys.Fs } fails { blooddive.Refusal } {
     let a: Vec<str> = []
     for x in ["--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-net", "--unshare-uts", "--hostname", "sandbox", "--unshare-cgroup-try", "--new-session", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"] { a.push(x.clone()) }
-    for d in ["/tmp", "/run", "/home", "/mnt", "/media", "/root", home.clone()] { a.push("--size"); a.push("$TMPFS_BYTES"); a.push("--tmpfs"); a.push(d.clone()) }
+    let hidden = hidden_dirs()?
+    hidden.push(home.clone())
+    for d in hidden { a.push("--size"); a.push("$TMPFS_BYTES"); a.push("--tmpfs"); a.push(d.clone()) }
     a.push("--dir"); a.push(AGENT_HOME.clone())
     for d in p.share { check_share(d)?; a.push("--ro-bind"); a.push(d.clone()); a.push(d.clone()) }
     for d in p.share_rw { check_share(d)?; a.push("--bind"); a.push(d.clone()); a.push(d.clone()) }

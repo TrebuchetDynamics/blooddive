@@ -31,6 +31,8 @@ Each rule below names the test that checks it, in `tests/e2e.py` unless it says 
 - **A sandbox is a namespace, not a virtual machine.** It shares your kernel, and it can read
   system files that any program of yours can read outside `/home`, `/root`, `/run`, `/mnt`,
   `/media` and `/tmp`, such as `/etc`, `/var`, `/opt` and `/srv`.
+- **`/mnt`, `/media` or `/root` created while a sandbox runs is not hidden from it.** Only those that
+  existed when it started are. Arch has no `/media`; restart the sandbox if you make one.
 - **Text on the screen can try to instruct the agent.** The server tells the agent to treat it as
   content. That is advice to a model, not a barrier.
 - **A window can change between the check and the click.** The desktop is checked just before every

@@ -369,15 +369,18 @@ def sandbox_walls():
         out = box.dir / "run" / "probe.txt"
         script = ('{ env; echo ---; ls -A "$1"; echo ---; ls -A /run/user 2>&1; ls /tmp/.X11-unix 2>&1; echo ---; '
                   'ls /sys/class/net 2>/dev/null; cat /proc/net/dev | tail -n +3 | cut -d: -f1; echo ---; '
-                  'ls "$XDG_RUNTIME_DIR/.." ; echo ---; hostname; } > "$XDG_RUNTIME_DIR/p" 2>&1; mv "$XDG_RUNTIME_DIR/p" "$2"')
+                  'ls "$XDG_RUNTIME_DIR/.." ; echo ---; uname -n; echo ---; '
+                  'for d in /mnt /media /root; do [ ! -e $d ] || ls -A $d; done; } > "$XDG_RUNTIME_DIR/p" 2>&1; mv "$XDG_RUNTIME_DIR/p" "$2"')
         cli("sandbox", "run", "--name", box.name, "--", "sh", "-c", script, "sh", os.environ["HOME"], str(out))
         until(out.exists, "the probe")
-        env, home, run, net, beside, host = out.read_text().split("---\n")
+        env, home, run, net, beside, host, hidden = out.read_text().split("---\n")
         assert "DBUS" not in env and "SSH" not in env and "DISPLAY=:" not in env, env
         allowed = ROOT.relative_to(os.environ["HOME"]).parts[0] if ROOT.is_relative_to(os.environ["HOME"]) else ""
         assert home.split() in ([], [allowed]), home
         assert "X0" not in run and beside.split() == ["run"], (run, beside)
         assert host.strip() == "sandbox"
+        allowed = ROOT.parts[2] if ROOT.parts[1] in ("mnt", "media", "root") else ""
+        assert hidden.split() in ([], [allowed]), hidden
         # Deleting the sandbox must not follow a link it planted.
         with tempfile.TemporaryDirectory() as d:
             keep = pathlib.Path(d) / "keep"

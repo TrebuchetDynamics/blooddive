@@ -15,7 +15,7 @@ You need `sway`, `bubblewrap` and Clang 16 or newer. The build downloads its own
 compiler into the checkout and changes nothing else.
 
 ```sh
-sudo apt install sway bubblewrap clang lld
+sudo apt install sway bubblewrap clang lld   # Arch: sudo pacman -S --needed, same names
 git clone https://github.com/TrebuchetDynamics/blooddive && cd blooddive
 scripts/bootstrap
 scripts/blood build --release app -o build/blooddive
