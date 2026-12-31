@@ -1,0 +1,133 @@
+/// Coordinate spaces, kept apart by type.
+///
+/// Three spaces matter. A [[Raster]] is what the compositor captured, turned upright, in output
+/// pixels. A crop is a half-open rectangle of that raster. An [[ImagePoint]] is a pixel of the
+/// image the agent received, after cropping and scaling. Only [[View.locate]] converts, and it
+/// keeps the answer as an exact fraction, so nothing rounds before the compositor does.
+namespace blooddive
+
+/// `MAX_SIDE` bounds every raster side, which keeps all products below in 64 bits.
+pub const MAX_SIDE: u32 = 16_384
+/// Twice an 8K screen; one picture then takes at most 256 MB while it is copied.
+pub const MAX_PIXELS: u64 = 67_108_864
+
+@derive(Copy, Eq, Show)
+pub struct Raster { pub w: u32, pub h: u32 }
+
+/// Half-open: covers `x..x+w` and `y..y+h`.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Area { pub x: u32, pub y: u32, pub w: u32, pub h: u32 }
+
+/// A pixel of the delivered image. It names the pixel's centre.
+@derive(Copy, Eq, Show)
+pub struct ImagePoint { pub x: u32, pub y: u32 }
+
+/// A position on an output as the fractions `x / x_extent` and `y / y_extent`, which is the form
+/// the virtual pointer protocol takes.
+@derive(Copy, Eq, Show)
+pub struct OutputPoint { pub x: u32, pub y: u32, pub x_extent: u32, pub y_extent: u32 }
+
+/// How one delivered image relates to its output.
+@derive(Copy, Eq, Show)
+pub struct View { pub source: Raster, pub crop: Area, pub image: Raster }
+
+pub fn Raster.is_valid(r: Raster) -> bool { r.w > 0 && r.h > 0 && r.w <= MAX_SIDE && r.h <= MAX_SIDE && r.w.to_u64() * r.h.to_u64() <= MAX_PIXELS }
+
+pub fn Area.fits(a: Area, r: Raster) -> bool {
+    a.w > 0 && a.h > 0 && a.x < r.w && a.y < r.h && a.w <= r.w - a.x && a.h <= r.h - a.y
+}
+
+/// The view of `crop` (the whole raster when absent) scaled down, never up, to fit
+/// `max_w` by `max_h`. Refuses empty, inverted or out-of-range input instead of clamping it.
+pub fn View.fit(source: Raster, crop: Option<Area>, max_w: u32, max_h: u32) -> View fails { Refusal } {
+    if !source.is_valid() { fail Refusal.new(.UnsupportedCapability, "the output has no usable size") }
+    let area = crop ?? Area { x: 0, y: 0, w: source.w, h: source.h }
+    if !area.fits(source) { fail Refusal.new(.InvalidArgument, "region must lie inside ${source.w}x${source.h}") }
+    if max_w == 0 || max_h == 0 { fail Refusal.new(.InvalidArgument, "max_width and max_height must be positive") }
+    let w = area.w.to_u64()
+    let h = area.h.to_u64()
+    let mw = max_w.to_u64()
+    let mh = max_h.to_u64()
+    if w <= mw && h <= mh { return View { source, crop: area, image: Raster { w: area.w, h: area.h } } }
+    // Compare w/mw with h/mh by cross-multiplying, then scale by the tighter side.
+    let (iw, ih) = if w * mh >= h * mw { (mw, std.num.max(h * mw / w, 1)) } else { (std.num.max(w * mh / h, 1), mh) }
+    View { source, crop: area, image: Raster { w: iw.to_u32(), h: ih.to_u32() } }
+}
+
+/// The centre of image pixel `p` on the output. `None` when `p` is outside the image.
+///
+/// With crop origin `c`, crop size `s` and image size `n`, the centre of pixel `i` sits at
+/// `c + (2i + 1) * s / 2n` output pixels, so both parts are scaled by `2n`.
+pub fn View.locate(v: View, p: ImagePoint) -> Option<OutputPoint> {
+    if p.x >= v.image.w || p.y >= v.image.h { return .None }
+    .Some(OutputPoint {
+        x: (v.crop.x * 2 * v.image.w) + (2 * p.x + 1) * v.crop.w,
+        y: (v.crop.y * 2 * v.image.h) + (2 * p.y + 1) * v.crop.h,
+        x_extent: v.source.w * 2 * v.image.w,
+        y_extent: v.source.h * 2 * v.image.h,
+    })
+}
+
+/// The output pixel that contains `p`.
+pub fn OutputPoint.pixel(p: OutputPoint, source: Raster) -> (u32, u32) {
+    let x = p.x.to_u64() * source.w.to_u64() / p.x_extent.to_u64()
+    let y = p.y.to_u64() * source.h.to_u64() / p.y_extent.to_u64()
+    (x.to_u32(), y.to_u32())
+}
+
+/// The part of the image that shows the output-pixel rectangle `a`, rounded outwards.
+/// `None` when the image shows none of it.
+pub fn View.project(v: View, x: i64, y: i64, w: i64, h: i64) -> Option<Area> {
+    let (cx, cy) = (v.crop.x.to_i64(), v.crop.y.to_i64())
+    let (cw, ch) = (v.crop.w.to_i64(), v.crop.h.to_i64())
+    let x0 = std.num.clamp(x - cx, 0, cw)
+    let y0 = std.num.clamp(y - cy, 0, ch)
+    let x1 = std.num.clamp(x + w - cx, 0, cw)
+    let y1 = std.num.clamp(y + h - cy, 0, ch)
+    if x1 <= x0 || y1 <= y0 { return .None }
+    let (iw, ih) = (v.image.w.to_i64(), v.image.h.to_i64())
+    let (left, top) = (x0 * iw / cw, y0 * ih / ch)
+    let right = (x1 * iw + cw - 1) / cw
+    let bottom = (y1 * ih + ch - 1) / ch
+    .Some(Area { x: left.to_u32(), y: top.to_u32(), w: (right - left).to_u32(), h: (bottom - top).to_u32() })
+}
+
+/// The Wayland output transforms, numbered as `wl_output.transform` numbers them.
+@derive(Copy, Eq, Show)
+pub enum Turn { Normal, R90, R180, R270 }
+
+/// Reads the name Sway's IPC uses. Sway counts plain rotations clockwise and Wayland counts them
+/// anticlockwise, so its `90` is Wayland's 270. Mirrored outputs are not supported: Sway's software
+/// renderer draws no windows on them, so nothing here could be tested.
+pub fn Turn.from_sway(name: str) -> Option<Turn> {
+    match name {
+        "normal" => .Some(.Normal), "90" => .Some(.R270), "180" => .Some(.R180), "270" => .Some(.R90),
+        _ => .None,
+    }
+}
+
+pub fn Turn.swaps_sides(t: Turn) -> bool { t is .R90 | .R270 }
+
+/// The upright size of a buffer of size `b`.
+pub fn Turn.upright(t: Turn, b: Raster) -> Raster { if t.swaps_sides() { Raster { w: b.h, h: b.w } } else { b } }
+
+/// Where upright pixel (`x`, `y`) is stored in a buffer of size `b`.
+pub fn Turn.buffer_pixel(t: Turn, x: u32, y: u32, b: Raster) -> (u32, u32) {
+    match t {
+        .Normal => (x, y),
+        .R90 => (y, b.h - 1 - x),
+        .R180 => (b.w - 1 - x, b.h - 1 - y),
+        .R270 => (b.w - 1 - y, x),
+    }
+}
+
+/// The same place in the buffer's own orientation. Sway wants virtual pointer positions that way.
+pub fn Turn.unturn(t: Turn, p: OutputPoint) -> OutputPoint {
+    match t {
+        .Normal => p,
+        .R90 => OutputPoint { x: p.y, y: p.x_extent - p.x, x_extent: p.y_extent, y_extent: p.x_extent },
+        .R180 => OutputPoint { x: p.x_extent - p.x, y: p.y_extent - p.y, x_extent: p.x_extent, y_extent: p.y_extent },
+        .R270 => OutputPoint { x: p.y_extent - p.y, y: p.x, x_extent: p.y_extent, y_extent: p.x_extent },
+    }
+}

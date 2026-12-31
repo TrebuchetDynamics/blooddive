@@ -1,0 +1,6 @@
+# Changelog
+
+## Unreleased (0.1.0)
+
+First working version: disposable Sway desktops, native Wayland capture, pointer and keyboard input
+in sandboxes, an MCP server with four tools, and an emergency stop.

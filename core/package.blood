@@ -1,0 +1,9 @@
+/// `blooddive`: geometry, policy, sessions and wire formats.
+/// `caps: []` is deliberate: the compiler refuses any clock, socket, file or process here, so
+/// every admission decision is a pure function of its arguments.
+Package {
+    name: "blooddive"
+    version: "0.1.0"
+    caps: []
+    deps: []
+}

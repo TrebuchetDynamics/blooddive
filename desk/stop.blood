@@ -1,0 +1,91 @@
+/// The emergency stop. It is a file and a lock, so it depends on nothing that can hang: not the
+/// agent, the MCP connection, a capture or a screen.
+///
+/// `stop.json` counts stops and says whether one is in force. A server remembers the count it
+/// started with; any later stop ends its session, even if a person has resumed since.
+namespace blooddive_desk
+
+@derive(Copy, std.Json, Eq, Show)
+pub struct StopState { pub count: u64 = 0, pub stopped: bool = false }
+
+/// Reads the latch. A damaged or unreadable latch counts as stopped.
+pub fn StopState.read(root: str) -> StopState needs { std.sys.Fs } {
+    let path = "$root/stop.json"
+    try {
+        if !std.sys.Fs.exists(path)? { return StopState {} }
+        std.json.decode<StopState>(std.sys.Fs.read_text(path)?)?
+    } catch { _ => StopState { count: std.u64.MAX, stopped: true } }
+}
+
+priv fn StopState.write(s: StopState, root: str) needs { std.sys.Fs } fails { blooddive.Refusal } {
+    std.sys.Fs.write_atomic("$root/stop.json", std.bytes.of_str(std.json.encode(s))) catch {
+        _ => fail blooddive.Refusal.new(.ResourceLimit, "cannot write $root/stop.json"),
+    }
+}
+
+/// What a running action asks between any two events it sends.
+pub linear struct Halt { pub root: str, pub since: u64, pub session: std.sync.Shared<std.sync.Mutex<blooddive.Session>> }
+
+pub fn Halt.new(root: str, since: u64, session: std.sync.Shared<std.sync.Mutex<blooddive.Session>>) -> Halt { Halt { root: root.clone(), since, session: session.share() } }
+
+/// Ends the session if a person ran `blooddive stop`.
+pub fn Halt.sync(h: Halt) needs { std.sys.Fs } {
+    let latch = StopState.read(h.root)
+    if latch.stopped || latch.count != h.since { std.sync.Shared.with_mutex(h.session, { mut s => s.stop() }) }
+}
+
+/// Refuses once anybody has asked to stop: the person, the agent, or the agent's host.
+pub fn Halt.check(h: Halt) needs { std.sys.Fs } fails { blooddive.Refusal } {
+    h.sync()
+    std.sync.Shared.with_mutex(h.session, { mut s => s.may_continue()? })
+}
+
+pub fn Halt.release(move h: Halt) {
+    let Halt { session, .. } = move h
+    std.sync.Shared.release_mutex(move session)
+}
+
+/// How a stop ended for one sandbox.
+@derive(Copy, Eq, Show)
+pub enum StopResult {
+    /// No action was running, or the running one let go of its keys and buttons.
+    Released,
+    /// The server did not answer, so it was ended. The compositor then removed its devices.
+    Ended,
+}
+
+/// Stops every BloodDive session of this user, then waits until no action is running.
+/// A server that does not let go within `patience_ms` is killed.
+pub fn stop_all(root: str, patience_ms: u64) -> Vec<(str, StopResult)>
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { blooddive.Refusal } {
+    let now = StopState.read(root)
+    StopState { count: if now.count == std.u64.MAX { 1 } else { now.count + 1 }, stopped: true }.write(root)?
+    let out: Vec<(str, StopResult)> = []
+    // Directories, not records: a damaged record must not hide a running action.
+    let rows = std.sys.Fs.list(root) catch { _ => fail blooddive.Refusal.new(.ResourceLimit, "cannot list $root") }
+    let stuck = ""
+    for r in rows {
+        if (try check_name(r.name)) is .Err(_) { continue }
+        let dir = "$root/${r.name}"
+        if wait_unlocked("$dir/acting.lock", patience_ms) { out.push((r.name.clone(), .Released)); continue }
+        // The lock is held, so the process that wrote this id is still alive. If it ends by itself
+        // right now the kill fails, and the lock is free all the same.
+        let _: Option<()> = try { std.sys.Process.kill(std.num.parse_u64(std.sys.Fs.read_text("$dir/owner.pid")?.trim())?, 9)? }
+        if wait_unlocked("$dir/acting.lock", 2_000) { out.push((r.name.clone(), .Ended)) } else { stuck.push(" ${r.name}") }
+    }
+    if !stuck.is_empty() { fail blooddive.Refusal.new(.DeadlineExceeded, "these sandboxes' servers would not end:$stuck") }
+    out
+}
+
+/// Lets new sessions start. Sessions that were stopped stay stopped.
+pub fn resume(root: str) needs { std.sys.Fs } fails { blooddive.Refusal } {
+    let now = StopState.read(root)
+    StopState { count: if now.count == std.u64.MAX { 1 } else { now.count }, stopped: false }.write(root)?
+}
+
+priv fn wait_unlocked(path: str, patience_ms: u64) -> bool needs { std.sys.Clock, std.sys.Fs } {
+    match try std.sys.Fs.lock_path_within(path, std.time.millis(patience_ms.to_i64())) {
+        .Ok(lock) => { std.sys.Fs.Lock.release(move lock); true }
+        .Err(_) => false,
+    }
+}

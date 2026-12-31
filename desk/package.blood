@@ -1,0 +1,13 @@
+/// `blooddive_desk`: the Sway IPC client, a Wayland client written in Blood, screen capture,
+/// virtual input and the sandbox. The only foreign calls are libc's `malloc`, `free`, `memcpy` and
+/// `sendmsg`, because Blood 0.0.28 cannot pass a file descriptor over a socket.
+Package {
+    name: "blooddive_desk"
+    version: "0.1.0"
+    caps: [.Clock, .Env, .Fs, .Net, .Process]
+    ffi: Ffi { symbols: ["malloc", "free", "sendmsg", "memcpy"] }
+    deps: [
+        Dep { name: "blooddive" }
+        Dep { name: "image", source: .Blood }
+    ]
+}

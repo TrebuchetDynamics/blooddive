@@ -1,0 +1,166 @@
+/// Sway's IPC: message framing and the small part of its replies BloodDive keeps.
+///
+/// Window titles and process details are dropped while parsing, so no later code can leak them.
+namespace blooddive
+
+pub const SWAY_MAGIC: str = "i3-ipc"
+pub const SWAY_HEADER: u64 = 14
+/// A tree of several thousand windows stays far below this.
+pub const SWAY_MAX_PAYLOAD: u32 = 16_777_216
+/// More than a person has. The other end may be a hostile program in the sandbox.
+pub const MAX_WINDOWS: u64 = 1_000
+pub const MAX_OUTPUTS: u64 = 16
+pub const MAX_NAME: u64 = 256
+priv const MAX_PLACE: i64 = 1_000_000
+
+@derive(Copy, Eq, Show)
+pub enum SwayAsk { RunCommand, GetWorkspaces, GetOutputs, GetTree, GetVersion }
+
+pub fn SwayAsk.number(a: SwayAsk) -> u32 {
+    match a { .RunCommand => 0, .GetWorkspaces => 1, .GetOutputs => 3, .GetTree => 4, .GetVersion => 7 }
+}
+
+pub fn sway_frame(ask: SwayAsk, payload: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str(SWAY_MAGIC)
+    out.push_u32_le(payload.len().to_u32())
+    out.push_u32_le(ask.number())
+    out.push_str(payload)
+    out
+}
+
+/// The payload length announced by a reply header, once it is known to answer `ask`.
+pub fn sway_reply_len(header: [u8], ask: SwayAsk) -> u64 fails { Refusal } {
+    let magic = std.bytes.of_str(SWAY_MAGIC)
+    if header.len() != SWAY_HEADER || header[0..6] != magic.view_of() { fail Refusal.new(.DesktopLost, "Sway sent a malformed header") }
+    if u32_at(header, 10) != ask.number() { fail Refusal.new(.DesktopLost, "Sway answered a different request") }
+    let n = u32_at(header, 6)
+    if n > SWAY_MAX_PAYLOAD { fail Refusal.new(.ResourceLimit, "Sway's reply is too large") }
+    n.to_u64()
+}
+
+pub fn u32_at(b: [u8], at: u64) -> u32 {
+    b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24)
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Box2 { pub x: i64 = 0, pub y: i64 = 0, pub width: i64 = 0, pub height: i64 = 0 }
+
+/// Whether every number is small enough to calculate with.
+priv fn Box2.is_sane(b: Box2) -> bool {
+    for n in [b.x, b.y, b.width, b.height] { if n < 0 - MAX_PLACE || n > MAX_PLACE { return false } }
+    true
+}
+
+priv fn absurd() -> Refusal { Refusal.new(.DesktopLost, "Sway described an impossible desktop") }
+
+/// An enabled output. `raster` is its upright pixel size; `logical` is its place in the layout.
+@derive(Eq, Show)
+pub struct Output {
+    pub name: str, pub logical: Box2, pub raster: Raster, pub scale_milli: u32, pub turn: Turn,
+    pub workspace: str, pub focused: bool,
+}
+
+@derive(Eq, Show)
+pub struct Window {
+    pub id: u64, pub app_id: str, pub output: str, pub workspace: str, pub logical: Box2,
+    pub focused: bool, pub visible: bool, pub floating: bool, pub fullscreen: bool,
+}
+
+/// The desktop at one moment. Two equal snapshots mean nothing Sway reports has moved.
+/// Sway does not report layer surfaces or menus, so equality is necessary, not sufficient.
+@derive(Eq, Show)
+pub struct Snapshot { pub outputs: Vec<Output>, pub windows: Vec<Window> }
+
+@derive(Copy, std.Json)
+priv struct ModeWire { width: i64 = 0, height: i64 = 0 }
+
+@derive(std.Json)
+priv struct OutputWire {
+    name: str, active: bool = false, focused: bool = false, scale: f64 = 1.0, transform: str = "normal",
+    current_workspace: Option<str> = .None, rect: Box2 = Box2 {}, current_mode: Option<ModeWire> = .None,
+}
+
+@derive(std.Json)
+priv struct PropsWire { class: Option<str> = .None }
+
+@derive(std.Json)
+priv struct NodeWire {
+    id: u64, name: Option<str> = .None, r#type: str = "", app_id: Option<str> = .None, focused: bool = false,
+    visible: Option<bool> = .None, fullscreen_mode: Option<u64> = .None, rect: Box2 = Box2 {}, pid: Option<i64> = .None,
+    window_properties: Option<PropsWire> = .None,
+    nodes: Vec<NodeWire> = [], floating_nodes: Vec<NodeWire> = [],
+}
+
+pub fn parse_outputs(json: str) -> Vec<Output> fails { Refusal } {
+    let rows: Vec<OutputWire> = std.json.decode<Vec<OutputWire>>(json) catch { _ => fail Refusal.new(.DesktopLost, "Sway's output list did not parse") }
+    let out: Vec<Output> = []
+    for r in rows {
+        if !r.active { continue }
+        let .Some(mode) = r.current_mode else { continue }
+        // Sway reports scale -1 for disabled outputs and nothing useful for unknown transforms.
+        if mode.width <= 0 || mode.height <= 0 || !(r.scale > 0.0) { continue }
+        let .Some(turn) = Turn.from_sway(r.transform) else { continue }
+        let mode_size = Raster { w: std.num.min(mode.width, 100_000).to_u32(), h: std.num.min(mode.height, 100_000).to_u32() }
+        if !mode_size.is_valid() || r.scale > 100.0 { continue }
+        if !r.rect.is_sane() || r.name.len() > MAX_NAME || (r.current_workspace.clone() ?? "").len() > MAX_NAME || out.len() >= MAX_OUTPUTS { fail absurd() }
+        out.push(Output {
+            name: r.name.clone(), logical: r.rect, raster: turn.upright(mode_size),
+            scale_milli: (r.scale * 1000.0 + 0.5).to_u32(), turn,
+            workspace: r.current_workspace.clone() ?? "", focused: r.focused,
+        })
+    }
+    out
+}
+
+pub fn parse_tree(json: str) -> Vec<Window> fails { Refusal } {
+    let root: NodeWire = std.json.decode<NodeWire>(json) catch { _ => fail Refusal.new(.DesktopLost, "Sway's window tree did not parse") }
+    let out: Vec<Window> = []
+    walk(root, "", "", false, mut out)?
+    out
+}
+
+priv fn walk(n: NodeWire, output: str, workspace: str, floating: bool, mut out: Vec<Window>) fails { Refusal } {
+    let name = n.name.clone() ?? ""
+    let here = if n.r#type == "output" { name.clone() } else { output.clone() }
+    let space = if n.r#type == "workspace" { name.clone() } else { workspace.clone() }
+    // The hidden scratchpad lives on a pretend output.
+    if here == "__i3" { return }
+    if n.pid is .Some(_) && n.nodes.len() == 0 && (n.r#type == "con" || n.r#type == "floating_con") {
+        let class = match n.window_properties { .Some(p) => p.class.clone() ?? "", .None => "" }
+        let app = n.app_id.clone() ?? class
+        if !n.rect.is_sane() || app.len() > MAX_NAME || here.len() > MAX_NAME || space.len() > MAX_NAME || out.len() >= MAX_WINDOWS { fail absurd() }
+        out.push(Window {
+            id: n.id, app_id: app, output: here.clone(), workspace: space.clone(), logical: n.rect,
+            focused: n.focused, visible: n.visible ?? false, floating, fullscreen: (n.fullscreen_mode ?? 0) > 0,
+        })
+    }
+    for c in n.nodes { walk(c, here, space, floating, mut out)? }
+    for c in n.floating_nodes { walk(c, here, space, true, mut out)? }
+}
+
+pub fn Snapshot.output(s: Snapshot, name: str) -> Option<Output> {
+    for o in s.outputs { if o.name == name { return .Some(o.clone()) } }
+    .None
+}
+
+/// The output an observation uses when none is named.
+pub fn Snapshot.default_output(s: Snapshot) -> Option<Output> {
+    for o in s.outputs { if o.focused { return .Some(o.clone()) } }
+    s.outputs.get_cloned(0)
+}
+
+/// The part of the desktop an action on `output` relies on: that output, the windows shown on
+/// it, and which window has the keyboard. Changes on another output do not disturb it.
+pub fn Snapshot.context(s: Snapshot, output: str) -> Snapshot {
+    let out = Snapshot { outputs: [], windows: [] }
+    for o in s.outputs { if o.name == output { out.outputs.push(o.clone()) } }
+    for w in s.windows { if (w.output == output && w.visible) || w.focused { out.windows.push(w.clone()) } }
+    out
+}
+
+/// Where the image shows `w`, from Sway's layout coordinates and the output's scale.
+pub fn Output.window_area(o: Output, w: Window, v: View) -> Option<Area> {
+    let k = o.scale_milli.to_i64()
+    v.project((w.logical.x - o.logical.x) * k / 1000, (w.logical.y - o.logical.y) * k / 1000, w.logical.width * k / 1000, w.logical.height * k / 1000)
+}

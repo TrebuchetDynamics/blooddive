@@ -1,0 +1,34 @@
+/// The Sway IPC client. It asks; only the sandbox launcher ever runs a command.
+namespace blooddive_desk
+
+pub linear struct Sway { priv fd: std.os.Fd }
+
+pub fn Sway.connect(path: str) -> Sway needs { std.os.Libc } fails { blooddive.Refusal } { Sway { fd: dial(path, "Sway")? } }
+
+pub fn Sway.close(move s: Sway) needs { std.sys.Net } {
+    let Sway { fd } = move s
+    std.sys.Net.close_quiet(move fd)
+}
+
+pub fn Sway.peer(s: Sway) -> std.os.UnixPeer needs { std.os.Libc } fails { blooddive.Refusal } {
+    std.os.unix_peer(s.fd) catch { _ => fail lost("cannot identify the compositor") }
+}
+
+/// One request and its reply. A connection that failed once is out of step and must be closed.
+pub fn Sway.ask(mut s: Sway, ask: blooddive.SwayAsk, payload: str, deadline_ns: u64) -> str
+    needs { std.os.Libc, std.sys.Clock, std.sys.Net } fails { blooddive.Refusal } {
+    send_all(s.fd, blooddive.sway_frame(ask, payload), deadline_ns)?
+    let head = std.bytes.Bytes.new()
+    while head.len() < blooddive.SWAY_HEADER { recv_some(s.fd, mut head, blooddive.SWAY_HEADER - head.len(), deadline_ns)? }
+    let n = blooddive.sway_reply_len(head.view_of(), ask)?
+    let body = std.bytes.Bytes.with_capacity(n)
+    while body.len() < n { recv_some(s.fd, mut body, n - body.len(), deadline_ns)? }
+    body.to_str() catch { _ => fail lost("Sway's reply is not UTF-8") }
+}
+
+pub fn Sway.snapshot(mut s: Sway, deadline_ns: u64) -> blooddive.Snapshot
+    needs { std.os.Libc, std.sys.Clock, std.sys.Net } fails { blooddive.Refusal } {
+    let outputs = blooddive.parse_outputs(s.ask(.GetOutputs, "", deadline_ns)?)?
+    let windows = blooddive.parse_tree(s.ask(.GetTree, "", deadline_ns)?)?
+    blooddive.Snapshot { outputs, windows }
+}

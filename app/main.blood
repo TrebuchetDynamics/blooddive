@@ -1,0 +1,142 @@
+/// `blooddive`: the one place that chooses real services.
+namespace blooddive_cli
+
+pub const VERSION: str = "0.1.0"
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let cmd = try { cli.try_parse_env_as<Command>("blooddive", VERSION)? } catch { u => return cli.report(u) }
+    // C enters here and nowhere else: poll, and the three calls that pass a descriptor.
+    let done = provide { std.os.Libc, blooddive_desk.FdSys, std.sys.Threads.Live } { try run(cmd) }
+    match done {
+        .Ok(code) => code,
+        .Err(e) => { std.sys.Stdio.eprintln("blooddive: ${e.message} [${e.code.label()}]"); 1 }
+    }
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } fails { blooddive.Refusal } {
+    std.sys.Stdio.write_out("$text\n") catch { _ => fail blooddive.Refusal.new(.ResourceLimit, "cannot write to standard output") }
+}
+
+priv fn run(cmd: Command) -> u8 needs { std.sys.Host, std.os.Libc, blooddive_desk.FdSys, std.sys.Threads } fails { blooddive.Refusal } {
+    match cmd {
+        .Doctor(a) => return doctor(a)?,
+        .SelfCheck(a) => return self_check(a.json)?,
+        .Outputs(a) => {
+            let s = look(a.sandbox)?
+            if a.json { say(std.json.encode(outputs_json(s)))? } else {
+                for o in s.outputs { say("${o.name}  ${o.raster.w}x${o.raster.h}  scale ${o.scale_milli.to_f64() / 1000.0}  workspace ${o.workspace}${if o.focused { "  focused" } else { "" }}")? }
+            }
+        }
+        .Windows(a) => {
+            let s = look(a.sandbox)?
+            if a.json { say(std.json.encode(windows_json(s)))? } else {
+                for w in s.windows { say("${w.id}  ${if w.app_id.is_empty() { "(no app id)" } else { w.app_id }}  ${w.output}/${w.workspace}  ${w.logical.width}x${w.logical.height}${if w.focused { "  focused" } else { "" }}${if w.visible { "" } else { "  hidden" }}")? }
+            }
+        }
+        .Screenshot(a) => screenshot(a)?,
+        .Sandbox(.Start(a)) => {
+            let side = a.size.split("x")
+            let (w, h) = try {
+                if side.len() != 2 { fail std.Malformed { at: 0 } }
+                (std.num.parse_u64(side[0])?, std.num.parse_u64(side[1])?)
+            } catch { _ => fail blooddive.Refusal.new(.InvalidArgument, "write --size as WIDTHxHEIGHT, such as 1280x720") }
+            if w > 100_000 || h > 100_000 { fail blooddive.Refusal.new(.InvalidArgument, "the size is out of range") }
+            let s = blooddive_desk.Sandbox.start(blooddive_desk.SandboxPlan {
+                name: a.name.clone(), width: w.to_u32(), height: h.to_u32(), scale: a.scale.clone(), transform: a.transform.clone(),
+                outputs: a.outputs, share: a.share.clone(), share_rw: a.share_rw.clone(),
+            })?
+            say("sandbox ${s.name} is running")?
+        }
+        .Sandbox(.Status(a)) => {
+            let all = blooddive_desk.Sandbox.list()?
+            if a.json { say(std.json.encode(all))? } else {
+                if all.len() == 0 { say("no sandbox is running")? }
+                for s in all { say("${s.name}  shared: ${if s.shared.len() == 0 { "nothing" } else { std.text.join(s.shared, ", ") }}")? }
+            }
+        }
+        .Sandbox(.Run(a)) => blooddive_desk.Sandbox.load(a.name)?.run(a.argv)?,
+        .Sandbox(.Stop(a)) => { blooddive_desk.Sandbox.stop(a.name)?; say("sandbox ${a.name} ended")? }
+        .Mcp(a) => return serve(a)?,
+        .Connect(a) => say(connect_text(a)?)?,
+        .Stop(a) => {
+            let t0 = std.sys.Clock.now()
+            let done = blooddive_desk.stop_all(blooddive_desk.root_dir(true)?, 1_000)?
+            let ms = (std.sys.Clock.now() - t0).to_f64() / 1_000_000.0
+            if a.json {
+                let ended: Vec<str> = []
+                for d in done { if d.1 is .Ended { ended.push(d.0.clone()) } }
+                say(std.json.encode(StopWire { stopped: true, milliseconds: ms, ended_by_force: ended }))?
+            } else {
+                say("stopped every agent session; no action is running")?
+                for d in done { if d.1 is .Ended { say("  the server for sandbox ${d.0} did not answer and was ended")? } }
+                say("to allow new sessions: blooddive resume")?
+            }
+        }
+        .Resume(_) => { blooddive_desk.resume(blooddive_desk.root_dir(true)?)?; say("new agent sessions are allowed; stopped ones stay stopped")? }
+        .Bench(a) => bench(a)?,
+    }
+    0
+}
+
+@derive(std.Json)
+pub struct StopWire { pub stopped: bool, pub milliseconds: f64, pub ended_by_force: Vec<str> }
+
+/// The desktop a command names: a sandbox, or the one it runs in.
+priv fn target_of(sandbox: Option<str>) -> blooddive_desk.Target needs { std.sys.Env, std.sys.Fs } fails { blooddive.Refusal } {
+    match sandbox { .Some(name) => blooddive_desk.Sandbox.load(name)?.target()?, .None => blooddive_desk.Target.current()? }
+}
+
+priv fn look(sandbox: Option<str>) -> blooddive.Snapshot
+    needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net } fails { blooddive.Refusal } {
+    let d = blooddive_desk.Desk.open(target_of(sandbox)?)?
+    let s = try d.snapshot()
+    blooddive_desk.Desk.close(move d)
+    s?
+}
+
+@derive(std.Json)
+pub struct OutputWire { pub name: str, pub width: u32, pub height: u32, pub scale: f64, pub workspace: str, pub focused: bool }
+
+@derive(std.Json)
+pub struct WindowWire { pub id: u64, pub app_id: str, pub output: str, pub workspace: str, pub logical: blooddive.Box2, pub focused: bool, pub visible: bool, pub floating: bool, pub fullscreen: bool }
+
+priv fn outputs_json(s: blooddive.Snapshot) -> Vec<OutputWire> {
+    let out: Vec<OutputWire> = []
+    for o in s.outputs {
+        out.push(OutputWire { name: o.name.clone(), width: o.raster.w, height: o.raster.h, scale: o.scale_milli.to_f64() / 1000.0, workspace: o.workspace.clone(), focused: o.focused })
+    }
+    out
+}
+
+priv fn windows_json(s: blooddive.Snapshot) -> Vec<WindowWire> {
+    let out: Vec<WindowWire> = []
+    for w in s.windows {
+        out.push(WindowWire { id: w.id, app_id: w.app_id.clone(), output: w.output.clone(), workspace: w.workspace.clone(), logical: w.logical, focused: w.focused, visible: w.visible, floating: w.floating, fullscreen: w.fullscreen })
+    }
+    out
+}
+
+priv fn screenshot(a: ShotArgs)
+    needs { blooddive_desk.FdSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net } fails { blooddive.Refusal } {
+    let jpeg = a.file.ends_with(".jpg") || a.file.ends_with(".jpeg")
+    if !jpeg && !a.file.ends_with(".png") { fail blooddive.Refusal.new(.InvalidArgument, "the file name must end in .png or .jpg") }
+    let d = blooddive_desk.Desk.open(target_of(a.sandbox)?)?
+    let shot = try {
+        let s = d.snapshot()?
+        d.capture(choose_output(s, a.output)?, a.cursor)?
+    }
+    blooddive_desk.Desk.close(move d)
+    let bytes = encode_image(shot?, jpeg, 90)?
+    std.sys.Fs.write(a.file, bytes) catch { _ => fail blooddive.Refusal.new(.ResourceLimit, "cannot write ${a.file}") }
+}
+
+priv fn choose_output(s: blooddive.Snapshot, name: Option<str>) -> blooddive.Output fails { blooddive.Refusal } {
+    let found = match name { .Some(n) => s.output(n), .None => s.default_output() }
+    let .Some(o) = found else { fail blooddive.Refusal.new(.OutputMissing, "there is no such output") }
+    o
+}
+
+priv fn encode_image(img: image.Image, jpeg: bool, quality: u32) -> Vec<u8> fails { blooddive.Refusal } {
+    let done = if jpeg { try image.jpeg_encode_420(img, quality) } else { try image.png_encode(img) }
+    match move done { .Ok(b) => b, .Err(_) => fail blooddive.Refusal.new(.CaptureFailed, "the image could not be encoded") }
+}

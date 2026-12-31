@@ -1,0 +1,167 @@
+/// One connected desktop: Sway for facts, Wayland for pixels and input.
+namespace blooddive_desk
+
+/// Where a desktop listens. `sandbox` is `None` for the person's own desktop, and then
+/// [[Desk.grant_input]] refuses.
+pub struct Target { pub wayland: str, pub sway: str, pub sandbox: Option<Sandbox> }
+
+pub const IO_BUDGET_NS: u64 = 2_000_000_000
+
+pub linear struct Desk { priv target: Target, priv sway: Sway, priv wl: Wayland, priv screen: Screen, priv input: Input, priv dir: str }
+
+/// The desktop this process was started in.
+pub fn Target.current() -> Target needs { std.sys.Env } fails { blooddive.Refusal } {
+    let sway = env("SWAYSOCK")
+    let display = env("WAYLAND_DISPLAY")
+    if sway.is_empty() || display.is_empty() { fail blooddive.Refusal.new(.NoDesktop, "this is not a Sway session: SWAYSOCK or WAYLAND_DISPLAY is not set") }
+    let wayland = if display.starts_with("/") { display } else { "${env("XDG_RUNTIME_DIR")}/$display" }
+    Target { wayland, sway, sandbox: .None }
+}
+
+/// The socket's process must live in the sandbox the target names. The kernel reports it, so a
+/// swapped or stale socket path cannot point BloodDive at another desktop.
+priv fn check_peer(t: Target, peer: std.os.UnixPeer) needs { std.sys.Fs } fails { blooddive.Refusal } {
+    let .Some(s) = t.sandbox else { return }
+    let pid = peer.pid() ?? 0
+    if pid <= 0 || !s.contains(pid.to_u32()) { fail blooddive.Refusal.new(.DesktopLost, "the compositor is not the one in sandbox ${s.name}") }
+}
+
+pub fn Desk.open(t: Target) -> Desk
+    needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } fails { blooddive.Refusal } {
+    let deadline = std.sys.Clock.now() + IO_BUDGET_NS
+    let sway = Sway.connect(t.sway)?
+    let wl = match try Wayland.connect(t.wayland, deadline) { .Ok(w) => w, .Err(e) => { Sway.close(move sway); fail e } }
+    let dir = std.path.parent(t.wayland) catch { _ => "/" }
+    let checked = try { check_peer(t, sway.peer()?)?; check_peer(t, wl.peer()?)?; Screen.open(mut wl, dir, deadline)? }
+    match move checked {
+        .Ok(screen) => Desk { target: Target { wayland: t.wayland.clone(), sway: t.sway.clone(), sandbox: t.sandbox.clone() }, sway, wl, screen, input: Input.none(), dir },
+        .Err(e) => { Sway.close(move sway); Wayland.close(move wl); fail e }
+    }
+}
+
+pub fn Desk.close(move d: Desk) needs { std.sys.Fs, std.sys.Net } {
+    let Desk { sway, wl, screen, .. } = move d
+    Screen.close(move screen)
+    Wayland.close(move wl)
+    Sway.close(move sway)
+}
+
+pub fn Desk.globals(d: Desk) -> [Global] from { d } { d.wl.globals }
+
+pub fn Desk.snapshot(mut d: Desk) -> blooddive.Snapshot needs { std.os.Libc, std.sys.Clock, std.sys.Net } fails { blooddive.Refusal } {
+    d.sway.snapshot(std.sys.Clock.now() + IO_BUDGET_NS)?
+}
+
+pub fn Desk.capture(mut d: Desk, output: blooddive.Output, cursor: bool) -> image.Image
+    needs { FdSys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } fails { blooddive.Refusal } {
+    d.screen.capture(mut d.wl, output, cursor, std.sys.Clock.now() + IO_BUDGET_NS)?
+}
+
+/// The lock held while keys or buttons may be down. It sits where the sandbox cannot reach.
+pub fn Desk.acting_path(d: Desk) -> str { "${std.path.parent(d.dir) catch { _ => "/" }}/acting.lock" }
+
+/// Creates the virtual devices. Only a sandbox qualifies; there is no override.
+pub fn Desk.grant_input(mut d: Desk) needs { FdSys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } fails { blooddive.Refusal } {
+    if d.target.sandbox is .None { fail blooddive.Refusal.new(.PermissionDenied, "input is only available in a sandbox BloodDive started") }
+    if !d.input.granted { d.input = Input.open(mut d.wl, d.dir, std.sys.Clock.now() + IO_BUDGET_NS)? }
+}
+
+/// Sleeps in short slices so a stop is noticed within a few milliseconds.
+priv fn pause(ms: u64, halt: Halt) needs { std.sys.Clock, std.sys.Fs } fails { blooddive.Refusal } {
+    let until = std.sys.Clock.now() + ms * MS
+    loop {
+        halt.check()?
+        let now = std.sys.Clock.now()
+        if now >= until { return }
+        std.time.sleep(std.time.nanos(std.num.min(until - now, 4 * MS)))
+    }
+}
+
+/// Sends one step. Whatever happens, nothing stays pressed when this returns.
+pub fn Desk.perform(mut d: Desk, step: blooddive.Step, o: blooddive.Observation, halt: Halt)
+    needs { FdSys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } fails { blooddive.Refusal } {
+    let done = try d.send_step(step, o, halt)
+    let deadline = std.sys.Clock.now() + IO_BUDGET_NS
+    d.input.release(mut d.wl)
+    // The roundtrip proves the compositor processed the step and the release.
+    let settled = try { let _ = d.wl.roundtrip(deadline)? }
+    // An unconfirmed release matters more than why the step ended.
+    settled?
+    done?
+}
+
+/// Lets go of anything still held.
+pub fn Desk.release(mut d: Desk) needs { std.os.Libc, std.sys.Clock, std.sys.Net } fails { blooddive.Refusal } {
+    d.input.release(mut d.wl)
+    d.wl.flush(std.sys.Clock.now() + IO_BUDGET_NS)?
+}
+
+priv fn Desk.send_step(mut d: Desk, step: blooddive.Step, o: blooddive.Observation, halt: Halt)
+    needs { FdSys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } fails { blooddive.Refusal } {
+    let deadline = std.sys.Clock.now() + IO_BUDGET_NS
+    halt.check()?
+    if !d.input.granted { fail blooddive.Refusal.new(.PermissionDenied, "input was not granted") }
+    let .Some(object) = d.screen.output_object(o.output) else { fail blooddive.Refusal.new(.OutputMissing, "the observed output is gone") }
+    match step {
+        .Move { at } => { let .Some(p) = o.aim(at) else { fail outside() }; d.input.move_to(mut d.wl, o.output, object, p) }
+        .Click { at, button, count } => {
+            let .Some(p) = o.aim(at) else { fail outside() }
+            d.input.move_to(mut d.wl, o.output, object, p)
+            for n in 0..count {
+                if n > 0 { d.wl.flush(deadline)?; pause(40, halt)? }
+                d.input.button(mut d.wl, button.evdev(), true)
+                d.wl.flush(deadline)?
+                pause(12, halt)?
+                d.input.button(mut d.wl, button.evdev(), false)
+            }
+        }
+        .Drag { from, to } => {
+            let .Some(a) = o.aim(from) else { fail outside() }
+            d.input.move_to(mut d.wl, o.output, object, a)
+            d.input.button(mut d.wl, blooddive.Button.Left.evdev(), true)
+            // Toolkits start a drag only after seeing motion, so travel in steps.
+            for k in 1..=10u32 {
+                let mid = blooddive.ImagePoint { x: between(from.x, to.x, k), y: between(from.y, to.y, k) }
+                let .Some(p) = o.aim(mid) else { fail outside() }
+                d.input.move_to(mut d.wl, o.output, object, p)
+                d.wl.flush(deadline)?
+                pause(12, halt)?
+            }
+            d.input.button(mut d.wl, blooddive.Button.Left.evdev(), false)
+        }
+        .Scroll { at, dx, dy } => {
+            let .Some(p) = o.aim(at) else { fail outside() }
+            d.input.move_to(mut d.wl, o.output, object, p)
+            for pair in [(0u32, dy), (1u32, dx)] {
+                let (axis, amount) = pair
+                let n = if amount < 0 { 0 - amount } else { amount }
+                for _ in 0..n { d.input.notch(mut d.wl, axis, if amount < 0 { -1 } else { 1 }); d.wl.flush(deadline)?; pause(8, halt)? }
+            }
+        }
+        .Key { chord } => {
+            d.input.load_keys(mut d.wl, [chord.keysym.clone()], deadline)?
+            d.input.mods(mut d.wl, chord.mods)
+            d.input.key(mut d.wl, chord.keysym, true)
+            d.wl.flush(deadline)?
+            pause(12, halt)?
+            d.input.key(mut d.wl, chord.keysym, false)
+            d.input.mods(mut d.wl, 0)
+        }
+        .Type { text } => {
+            let syms: Vec<str> = []
+            for c in text.chars() { let u: u32 = c; syms.push(blooddive.keysym_of(u)) }
+            d.input.load_keys(mut d.wl, syms, deadline)?
+            for s in syms {
+                d.input.key(mut d.wl, s, true)
+                d.input.key(mut d.wl, s, false)
+                d.wl.flush(deadline)?
+                pause(2, halt)?
+            }
+        }
+        .Wait { ms } => pause(ms, halt)?,
+    }
+}
+
+priv fn outside() -> blooddive.Refusal { blooddive.Refusal.new(.InvalidArgument, "a point lies outside the image") }
+
+priv fn between(a: u32, b: u32, k: u32) -> u32 { if b >= a { a + (b - a) * k / 10 } else { a - (a - b) * k / 10 } }

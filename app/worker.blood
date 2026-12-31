@@ -1,0 +1,232 @@
+/// The one thread that touches the desktop. The main thread stays free to answer a stop.
+namespace blooddive_cli
+
+pub enum Job { Observe { call: mcp.CallId, ask: ObserveWire }, Act { call: mcp.CallId, ask: blooddive.ActRequest } }
+
+pub struct Done { pub call: mcp.CallId, pub result: mcp.Tool.Result }
+
+pub linear struct WorkerArgs {
+    pub target: blooddive_desk.Target, pub control: bool, pub halt: blooddive_desk.Halt,
+    pub jobs: std.sync.Receiver<Job>, pub done: std.sync.Sink<Done>, pub waker: mcp.stdio.Waker,
+}
+
+/// The last picture handed out, kept to tell what an action changed.
+priv struct Shown { id: u64, output: str, ask: ObserveWire, img: image.Image }
+
+/// How long to wait for the picture to stop changing after an action.
+priv const SETTLE_NS: u64 = 600_000_000
+priv const SETTLE_STEP_MS: i64 = 40
+
+/// Gives back what a worker that never started was given.
+pub fn WorkerArgs.release(move a: WorkerArgs) {
+    let WorkerArgs { halt, jobs, done, waker, .. } = move a
+    std.sync.Receiver.release(move jobs)
+    std.sync.Sink.release(move done)
+    mcp.stdio.Waker.release(move waker)
+    blooddive_desk.Halt.release(move halt)
+}
+
+pub fn work(move a: WorkerArgs)
+    needs { blooddive_desk.FdSys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } {
+    let WorkerArgs { target, control, halt, jobs, done, waker } = move a
+    let kept: Option<blooddive_desk.Desk> = .None
+    let shown: Option<Shown> = .None
+    loop {
+        let job = jobs.recv() catch { _ => break }
+        let call = match job { .Observe { call, .. } | .Act { call, .. } => call }
+        let result = match move std.mem.replace(mut kept, .None) {
+            .Some(d) => { let r = one_job(mut d, job, control, halt, mut shown); put_back(mut kept, move d, r.1, halt); r.0 }
+            .None => match try open_desk(target, control) {
+                .Ok(d) => { let r = one_job(mut d, job, control, halt, mut shown); put_back(mut kept, move d, r.1, halt); r.0 }
+                .Err(e) => refused(e),
+            },
+        }
+        let _ = done.send(Done { call, result })
+        waker.wake()
+    }
+    match move kept { .Some(d) => blooddive_desk.Desk.close(move d), .None => () }
+    std.sync.Receiver.release(move jobs)
+    std.sync.Sink.release(move done)
+    mcp.stdio.Waker.release(move waker)
+    blooddive_desk.Halt.release(move halt)
+}
+
+priv fn open_desk(t: blooddive_desk.Target, control: bool) -> blooddive_desk.Desk
+    needs { blooddive_desk.FdSys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } fails { blooddive.Refusal } {
+    let d = blooddive_desk.Desk.open(t)?
+    if control {
+        match try d.grant_input() { .Ok(_) => (), .Err(e) => { blooddive_desk.Desk.close(move d); fail e } }
+    }
+    d
+}
+
+/// Keeps the connection unless it may be out of step; then what the agent saw is void too.
+priv fn put_back(mut kept: Option<blooddive_desk.Desk>, move d: blooddive_desk.Desk, healthy: bool, halt: blooddive_desk.Halt) needs { std.sys.Fs, std.sys.Net } {
+    if healthy {
+        match move std.mem.replace(mut kept, .Some(move d)) { .Some(old) => blooddive_desk.Desk.close(move old), .None => () }
+    } else {
+        blooddive_desk.Desk.close(move d)
+        std.sync.Shared.with_mutex(halt.session, { mut s => s.desktop_lost() })
+    }
+}
+
+priv fn breaks_link(c: blooddive.Code) -> bool { c is .DesktopLost | .DeadlineExceeded | .CaptureFailed | .DispatchFailed }
+
+/// Runs one job. The flag says whether the connection is still in step.
+priv fn one_job(mut d: blooddive_desk.Desk, job: Job, control: bool, halt: blooddive_desk.Halt, mut shown: Option<Shown>) -> (mcp.Tool.Result, bool)
+    needs { blooddive_desk.FdSys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } {
+    match job {
+        .Observe { ask, .. } => match try observe(mut d, ask, control, halt, mut shown) {
+            .Ok(seen) => (reply(seen.0, .Some(seen.1), false), true),
+            .Err(e) => (refused(e), !breaks_link(e.code)),
+        },
+        .Act { ask, .. } => match try act(mut d, ask, control, halt, mut shown) {
+            .Ok(r) => r,
+            .Err(e) => (refused(e), !breaks_link(e.code)),
+        },
+    }
+}
+
+/// Takes a picture that belongs to one known window layout.
+priv fn observe(mut d: blooddive_desk.Desk, ask: ObserveWire, control: bool, halt: blooddive_desk.Halt, mut shown: Option<Shown>) -> (SeenWire, (str, str))
+    needs { blooddive_desk.FdSys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } fails { blooddive.Refusal } {
+    halt.sync()
+    std.sync.Shared.with_mutex(halt.session, { mut s => s.may_observe()? })
+    if !(ask.format == "png" || ask.format == "jpeg") { fail blooddive.Refusal.new(.InvalidArgument, "format must be png or jpeg") }
+    if ask.quality == 0 || ask.quality > 100 { fail blooddive.Refusal.new(.InvalidArgument, "quality must be 1 to 100") }
+    if ask.max_width > MAX_DELIVERED || ask.max_height > MAX_DELIVERED { fail blooddive.Refusal.new(.InvalidArgument, "max_width and max_height are at most $MAX_DELIVERED") }
+    let before = d.snapshot()?
+    for _ in 0..4u64 {
+        let output = choose_output(before, ask.output)?
+        let view = blooddive.View.fit(output.raster, ask.r#region, ask.max_width, ask.max_height)?
+        let full = d.capture(output, ask.cursor)?
+        let after = d.snapshot()?
+        if after.context(output.name) != before.context(output.name) { before = after; continue }
+        let img = deliver(move full, view)?
+        let jpeg = ask.format == "jpeg"
+        let data = std.enc.base64_str(encode_image(img, jpeg, ask.quality)?, std.enc.Base64.Standard)
+        halt.sync()
+        let now = std.sys.Clock.now()
+        let context = after.context(output.name)
+        let id = std.sync.Shared.with_mutex(halt.session, { mut s => s.observed(output.name, view, context, now)? })
+        shown = .Some(Shown { id, output: output.name.clone(), ask: clone_ask(ask), img: move img })
+        let windows: Vec<SeenWindow> = []
+        for w in after.windows {
+            if w.output != output.name || !w.visible { continue }
+            if output.window_area(w, view) is .Some(area) {
+                windows.push(SeenWindow { app_id: w.app_id.clone(), area, focused: w.focused, floating: w.floating, fullscreen: w.fullscreen })
+            }
+        }
+        let others: Vec<str> = []
+        for o in after.outputs { if o.name != output.name { others.push(o.name.clone()) } }
+        let seen = SeenWire {
+            observation_id: id, image: SizeWire { width: view.image.w, height: view.image.h }, r#region: view.crop,
+            output: SeenOutput { name: output.name.clone(), width: output.raster.w, height: output.raster.h, scale: output.scale_milli.to_f64() / 1000.0, workspace: output.workspace.clone() },
+            windows, other_outputs: others, expires_in_ms: blooddive.OBSERVATION_TTL_NS / 1_000_000, can_act: control,
+        }
+        return (seen, (if jpeg { "image/jpeg" } else { "image/png" }, data))
+    }
+    fail blooddive.Refusal.new(.StaleContext, "windows keep changing; try again when the desktop is quiet")
+}
+
+priv fn clone_ask(a: ObserveWire) -> ObserveWire {
+    ObserveWire { output: a.output.clone(), r#region: a.r#region, max_width: a.max_width, max_height: a.max_height, format: a.format.clone(), quality: a.quality, cursor: a.cursor }
+}
+
+/// Crops and scales the captured output to what the view promises.
+priv fn deliver(move full: image.Image, v: blooddive.View) -> image.Image fails { blooddive.Refusal } {
+    let whole = v.crop.w == full.w && v.crop.h == full.h
+    if whole && v.image == v.source { return full }
+    let rect = image.Rect { x: v.crop.x, y: v.crop.y, w: v.crop.w, h: v.crop.h }
+    let done = if v.image.w == v.crop.w && v.image.h == v.crop.h { try image.crop(full, rect) } else { try image.resample_region(full, rect, v.image.w, v.image.h, .Bilinear) }
+    match move done { .Ok(i) => i, .Err(_) => fail blooddive.Refusal.new(.CaptureFailed, "the picture could not be scaled") }
+}
+
+priv fn act(mut d: blooddive_desk.Desk, ask: blooddive.ActRequest, control: bool, halt: blooddive_desk.Halt, mut shown: Option<Shown>) -> (mcp.Tool.Result, bool)
+    needs { blooddive_desk.FdSys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } fails { blooddive.Refusal } {
+    // A repeated id is answered even after a stop, so the stop check comes from `admit`.
+    halt.sync()
+    let current = d.snapshot()?
+    let now = std.sys.Clock.now()
+    let admitted = std.sync.Shared.with_mutex(halt.session, { mut s => s.admit(ask, now, current)? })
+    let o = match move admitted {
+        .Known { receipt } => return (reply(ActedWire { receipt: receipt_wire(receipt), repeated: true, change: .None, observation: .None, observation_refused: .None }, .None, false), true),
+        .Run { observation } => observation,
+    }
+    let (outcome, steps_done, why) = run_steps(mut d, ask, o, halt)
+    std.sync.Shared.with_mutex(halt.session, { mut s => s.finish(ask.request_id, outcome, steps_done, why) })
+    let receipt = receipt_wire(blooddive.Receipt { request: ask.clone(), outcome, steps_done, refusal: why.clone() })
+    let bad = !(outcome is .Dispatched)
+    let healthy = !(outcome is .Uncertain)
+    let wire = ActedWire { receipt, repeated: false, change: .None, observation: .None, observation_refused: .None }
+    if !ask.return_observation || !healthy { return (reply(wire, .None, bad), healthy) }
+    let was = move std.mem.replace(mut shown, .None)
+    let look = match was { .Some(s) => if s.id == o.id { clone_ask(s.ask) } else { ask_for(o) }, .None => ask_for(o) }
+    let settled = settle(mut d, look, o)
+    match try observe(mut d, look, control, halt, mut shown) {
+        .Ok(seen) => {
+            wire.change = match (was, shown) {
+                (.Some(a), .Some(b)) => if a.id == o.id { .Some(compare(a.img, b.img, settled)) } else { .None },
+                _ => .None,
+            }
+            wire.observation = .Some(seen.0)
+            (reply(wire, .Some(seen.1), bad), true)
+        }
+        .Err(e) => { wire.observation_refused = .Some(refusal_wire(e)); (reply(wire, .None, bad), !breaks_link(e.code)) }
+    }
+}
+
+priv fn ask_for(o: blooddive.Observation) -> ObserveWire {
+    ObserveWire { output: .Some(o.output.clone()), r#region: .Some(o.view.crop), max_width: o.view.image.w, max_height: o.view.image.h }
+}
+
+/// Sends the steps in order. Between steps the desktop must still be the one observed.
+priv fn run_steps(mut d: blooddive_desk.Desk, ask: blooddive.ActRequest, o: blooddive.Observation, halt: blooddive_desk.Halt) -> (blooddive.Outcome, u64, Option<blooddive.Refusal>)
+    needs { blooddive_desk.FdSys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } {
+    // Held while keys or buttons may be down; `blooddive stop` waits for it.
+    let lock = match try std.sys.Fs.lock_path(d.acting_path()) {
+        .Ok(l) => l,
+        .Err(_) => return (.Partial, 0, .Some(blooddive.Refusal.new(.ResourceLimit, "cannot take the action lock"))),
+    }
+    let n: u64 = 0
+    let ended: (blooddive.Outcome, Option<blooddive.Refusal>) = (.Dispatched, .None)
+    for step in ask.steps {
+        let ready = try {
+            halt.check()?
+            if n > 0 { o.still_holds(std.sys.Clock.now(), d.snapshot()?)? }
+        }
+        if ready is .Err(e) { ended = (.Partial, .Some(e)); break }
+        if (try d.perform(step, o, halt)) is .Err(e) {
+            ended = (if breaks_link(e.code) { .Uncertain } else { .Partial }, .Some(e))
+            break
+        }
+        n += 1
+    }
+    std.sys.Fs.Lock.release(move lock)
+    (ended.0, n, ended.1)
+}
+
+/// Waits until two pictures in a row are equal. False means it was still changing at the limit.
+priv fn settle(mut d: blooddive_desk.Desk, look: ObserveWire, o: blooddive.Observation) -> bool
+    needs { blooddive_desk.FdSys, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } {
+    let end = std.sys.Clock.now() + SETTLE_NS
+    let last: Vec<u8> = []
+    loop {
+        std.time.sleep(std.time.millis(SETTLE_STEP_MS))
+        let now = try { d.capture(choose_output(d.snapshot()?, .Some(o.output.clone()))?, look.cursor)?.pixels }
+        let .Ok(pixels) = now else { return false }
+        if pixels == last { return true }
+        if std.sys.Clock.now() >= end { return false }
+        last = move pixels
+    }
+}
+
+priv fn compare(a: image.Image, b: image.Image, settled: bool) -> ChangeWire {
+    match try image.diff(a, b, image.DiffOptions {}) {
+        .Ok(r) => match r.dirty {
+            .Some(q) => ChangeWire { pixels: "changed", settled, area: .Some(blooddive.Area { x: q.x, y: q.y, w: q.w, h: q.h }) },
+            .None => ChangeWire { pixels: "unchanged", settled, area: .None },
+        },
+        .Err(_) => ChangeWire { pixels: "not_compared", settled, area: .None },
+    }
+}

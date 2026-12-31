@@ -1,0 +1,52 @@
+# Setup
+
+## If `doctor` says `bwrap` cannot create a sandbox
+
+Ubuntu 24.04 and later stop ordinary programs from creating user namespaces. Ubuntu ships a profile
+that allows it for `bwrap` alone, switched off. This turns it on; it needs root and affects every
+program that uses `bwrap`:
+
+```sh
+sudo apt install apparmor-profiles
+sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
+sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+```
+
+## A desktop for the agent
+
+```sh
+blooddive sandbox start --name main --size 1280x720 --share ~/git/my-app
+blooddive sandbox run --name main -- ~/git/my-app/build/my-app
+blooddive sandbox stop --name main
+```
+
+A sandbox sees the system read-only, has an empty home, and has no network. To test a local server,
+run the server inside the sandbox too. `--share` shows it a directory read-only; `--share-rw` lets it
+write there. What programs print goes to `~/programs.log` inside the sandbox.
+`--scale`, `--transform` and `--outputs` imitate other screens.
+
+## Connect an agent
+
+`blooddive connect AGENT` prints settings and changes no files. Add `--allow-input` to let the agent
+click and type.
+
+| Agent | Command | Where it goes |
+| --- | --- | --- |
+| OpenCode 1 | `blooddive connect opencode` | `opencode.json` |
+| OpenCode 2 | `blooddive connect opencode-v2` | `opencode.json` |
+| Claude Code | `blooddive connect claude` | `.mcp.json` in your project |
+| Codex | `blooddive connect codex` | `~/.codex/config.toml` |
+
+Use OpenCode 1.14.49 or newer. Version 1.14.48 drops every picture on Linux and says it "could not be
+resized" ([its issue 27109](https://github.com/anomalyco/opencode/issues/27109)).
+
+Start the sandbox before the agent. If the sandbox restarts, restart the agent's server too.
+
+## Stop
+
+```sh
+blooddive stop      # ends every agent session now
+blooddive resume    # lets new sessions start
+```
+
+Bind `blooddive stop` to a key in your own window manager if you want it one press away.

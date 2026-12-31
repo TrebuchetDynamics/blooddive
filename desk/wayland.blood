@@ -1,0 +1,156 @@
+/// A small Wayland client, written against the wire protocol. It keeps no callbacks: a caller
+/// sends requests, then pulls events until it has what it wants or the deadline passes.
+namespace blooddive_desk
+
+priv const DISPLAY: u32 = 1
+
+/// Far more than a real compositor has. The other end may be a hostile program in the sandbox.
+priv const MAX_GLOBALS: u64 = 512
+priv const MAX_EVENTS: u64 = 4_096
+
+@derive(Eq, Show)
+pub struct Global { pub name: u32, pub interface: str, pub version: u32 }
+
+pub linear struct Wayland {
+    priv fd: std.os.Fd, priv rx: std.bytes.Bytes, priv rx_at: u64, pub tx: blooddive.Requests,
+    priv next_id: u32, priv free_ids: Vec<u32>, priv registry: u32, pub globals: Vec<Global>,
+}
+
+pub fn Wayland.connect(path: str, deadline_ns: u64) -> Wayland
+    needs { std.os.Libc, std.sys.Clock, std.sys.Net } fails { blooddive.Refusal } {
+    let w = Wayland {
+        fd: dial(path, "Wayland")?, rx: std.bytes.Bytes.new(), rx_at: 0, tx: blooddive.Requests.new(),
+        next_id: 2, free_ids: [], registry: 0, globals: [],
+    }
+    w.registry = w.new_id()
+    w.tx.begin(DISPLAY, 1); w.tx.uint(w.registry); w.tx.end()
+    match try w.roundtrip(deadline_ns) {
+        .Ok(_) => w,
+        .Err(e) => { Wayland.close(move w); fail e }
+    }
+}
+
+pub fn Wayland.close(move w: Wayland) needs { std.sys.Net } {
+    let Wayland { fd, .. } = move w
+    std.sys.Net.close_quiet(move fd)
+}
+
+pub fn Wayland.peer(w: Wayland) -> std.os.UnixPeer needs { std.os.Libc } fails { blooddive.Refusal } {
+    std.os.unix_peer(w.fd) catch { _ => fail lost("cannot identify the compositor") }
+}
+
+/// A free client object id. Ids return to use only after the compositor confirms deletion.
+pub fn Wayland.new_id(mut w: Wayland) -> u32 {
+    if w.free_ids.len() > 0 { return w.free_ids.pop() ?? 0 }
+    let id = w.next_id
+    w.next_id += 1
+    id
+}
+
+pub fn Wayland.global(w: Wayland, interface: str) -> Option<Global> {
+    for g in w.globals { if g.interface == interface { return .Some(g.clone()) } }
+    .None
+}
+
+/// Binds `g` at the lower of its version and `version`; returns the new object.
+pub fn Wayland.bind(mut w: Wayland, g: Global, version: u32) -> u32 {
+    let id = w.new_id()
+    w.tx.begin(w.registry, 0)
+    w.tx.uint(g.name)
+    w.tx.string(g.interface)
+    w.tx.uint(std.num.min(g.version, version))
+    w.tx.uint(id)
+    w.tx.end()
+    id
+}
+
+/// Binds the one global called `interface`, or says the compositor lacks it.
+pub fn Wayland.need(mut w: Wayland, interface: str, version: u32) -> u32 fails { blooddive.Refusal } {
+    let .Some(g) = w.global(interface) else { fail blooddive.Refusal.new(.UnsupportedCapability, "the compositor does not offer $interface") }
+    w.bind(g, version)
+}
+
+/// A request without arguments.
+pub fn Wayland.simple(mut w: Wayland, object: u32, opcode: u16) { w.tx.begin(object, opcode); w.tx.end() }
+
+pub fn Wayland.flush(mut w: Wayland, deadline_ns: u64) needs { std.os.Libc, std.sys.Clock, std.sys.Net } fails { blooddive.Refusal } {
+    if w.tx.bytes.len() == 0 { return }
+    let out = std.mem.replace(mut w.tx, blooddive.Requests.new())
+    send_all(w.fd, out.bytes, deadline_ns)?
+}
+
+/// Sends everything queued before `request`, then `request` with a descriptor attached.
+pub fn Wayland.send_fd(mut w: Wayland, request: blooddive.Requests, pass: std.os.Fd, deadline_ns: u64)
+    needs { FdSys, std.os.Libc, std.sys.Clock, std.sys.Net } fails { blooddive.Refusal } {
+    w.flush(deadline_ns)?
+    if !ready(w.fd, std.os.POLLOUT, deadline_ns)? { fail blooddive.Refusal.new(.DeadlineExceeded, "the compositor stopped reading") }
+    send_with_fd(w.fd, request.bytes.view_of(), pass) catch { _ => fail lost("the compositor refused shared memory") }
+}
+
+/// The next event for a live object. Display and registry events are handled here and skipped.
+/// `None` means the deadline passed.
+pub fn Wayland.event(mut w: Wayland, deadline_ns: u64) -> Option<blooddive.Message>
+    needs { std.os.Libc, std.sys.Clock, std.sys.Net } fails { blooddive.Refusal } {
+    w.flush(deadline_ns)?
+    loop {
+        let got = blooddive.next_message(w.rx.view_of()[w.rx_at..w.rx.len()])?
+        let .Some(pair) = got else {
+            // Drop what was consumed before reading more, so the buffer stays small.
+            let rest = w.rx.view_of()[w.rx_at..w.rx.len()].to_vec()
+            w.rx.clear()
+            w.rx.push_bytes(rest)
+            w.rx_at = 0
+            if !ready(w.fd, std.os.POLLIN, deadline_ns)? { return .None }
+            recv_some(w.fd, mut w.rx, 65_536, deadline_ns)?
+            continue
+        }
+        let (m, used) = move pair
+        w.rx_at += used
+        if m.object == DISPLAY {
+            if m.opcode == 0 { fail lost("the compositor reported a protocol error: ${m.text(2)}") }
+            if m.opcode == 1 {
+                if w.free_ids.len() >= MAX_EVENTS { fail lost("the compositor freed more objects than there were") }
+                w.free_ids.push(m.word(0))
+            }
+        } else if m.object == w.registry {
+            if m.opcode == 0 {
+                if w.globals.len() >= MAX_GLOBALS { fail lost("the compositor offers too many globals") }
+                w.globals.push(Global { name: m.word(0), interface: m.text(1), version: m.word(m.after_text(1)) })
+            } else {
+                let gone = m.word(0)
+                w.globals.retain { g => g.name != gone }
+            }
+        } else {
+            return .Some(m)
+        }
+    }
+}
+
+/// Waits until the compositor has handled everything sent so far. Returns the events seen.
+pub fn Wayland.roundtrip(mut w: Wayland, deadline_ns: u64) -> Vec<blooddive.Message>
+    needs { std.os.Libc, std.sys.Clock, std.sys.Net } fails { blooddive.Refusal } {
+    let done = w.new_id()
+    w.tx.begin(DISPLAY, 0); w.tx.uint(done); w.tx.end()
+    let seen: Vec<blooddive.Message> = []
+    loop {
+        match w.event(deadline_ns)? {
+            .None => fail blooddive.Refusal.new(.DeadlineExceeded, "the compositor did not answer in time"),
+            .Some(m) => {
+                if m.object == done { return seen }
+                if seen.len() >= MAX_EVENTS { fail lost("the compositor sent too many events") }
+                seen.push(move m)
+            }
+        }
+    }
+}
+
+/// An unnamed shared file. The name is removed at once; the descriptor keeps the memory.
+pub fn shared_file(dir: str, len: u64) -> std.os.Fd needs { std.sys.Fs, std.sys.Clock } fails { blooddive.Refusal } {
+    let path = "$dir/.blooddive-shm-${std.sys.Clock.now()}"
+    let fd = std.sys.Fs.open(path, .ReadWriteCreateNew) catch { _ => fail blooddive.Refusal.new(.ResourceLimit, "cannot create shared memory") }
+    std.sys.Fs.remove(path) catch { _ => () }
+    match try std.sys.Fs.truncate(fd, len) {
+        .Ok(_) => fd,
+        .Err(_) => { std.sys.Fs.close_quiet(move fd); fail blooddive.Refusal.new(.ResourceLimit, "cannot size shared memory") }
+    }
+}

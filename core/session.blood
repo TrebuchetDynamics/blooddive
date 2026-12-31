@@ -1,0 +1,174 @@
+/// Who may do what, and what already happened. Pure: time and the desktop come in as arguments.
+///
+/// An action runs only if a person granted input, the session is not stopped, and the desktop
+/// still matches the observation the agent looked at. A request id runs at most once.
+namespace blooddive
+
+pub const MAX_OBSERVATIONS: u64 = 64
+/// Request history is never evicted: forgetting an id would let a retry click twice. A full
+/// history refuses new actions instead.
+pub const MAX_RECEIPTS: u64 = 4_096
+pub const OBSERVATION_TTL_NS: u64 = 30_000_000_000
+
+/// `Observe` cannot become `Control`. There is no operation that changes it.
+@derive(Copy, Eq, Show)
+pub enum Mode { Observe, Control }
+
+pub fn Mode.label(m: Mode) -> str { match m { .Observe => "observe", .Control => "control" } }
+
+@derive(Eq, Show)
+pub struct Observation { pub id: u64, pub output: str, pub view: View, pub context: Snapshot, pub expires_ns: u64 }
+
+/// How far an accepted request got. None of these say the application did what was intended.
+@derive(Copy, Eq, Show)
+pub enum Outcome {
+    /// Admitted; steps are being sent.
+    Executing,
+    /// The compositor accepted every step.
+    Dispatched,
+    /// Stopped early. Steps before `steps_done` were accepted; the next was not sent.
+    Partial,
+    /// The compositor failed during a step, so whether it landed is unknown.
+    Uncertain,
+}
+
+pub fn Outcome.label(o: Outcome) -> str {
+    match o { .Executing => "executing", .Dispatched => "dispatched", .Partial => "partial", .Uncertain => "uncertain" }
+}
+
+@derive(Eq, Show)
+pub struct Receipt {
+    pub request: ActRequest, pub outcome: Outcome, pub steps_done: u64, pub refusal: Option<Refusal>,
+}
+
+pub struct Session {
+    priv mode: Mode, priv stopped: bool, priv executing: bool, priv pending: bool, priv cancelled: bool, priv next_id: u64,
+    priv observations: Vec<Observation>, priv receipts: Vec<Receipt>,
+}
+
+pub fn Session.new(mode: Mode) -> Session {
+    Session { mode, stopped: false, executing: false, pending: false, cancelled: false, next_id: 1, observations: [], receipts: [] }
+}
+
+pub fn Session.mode(s: Session) -> Mode { s.mode }
+pub fn Session.is_stopped(s: Session) -> bool { s.stopped }
+pub fn Session.is_executing(s: Session) -> bool { s.executing }
+
+/// Ends the session for good and forgets every observation. Safe to repeat.
+pub fn Session.stop(mut s: Session) {
+    s.stopped = true
+    s.observations.clear()
+}
+
+/// Accepts one action to work on. Only one may wait or run at a time, so [[Session.cancel]]
+/// always means that one, even before its first event.
+pub fn Session.begin(mut s: Session) fails { Refusal } {
+    if s.pending { fail Refusal.new(.Busy, "another action is running") }
+    s.pending = true
+    s.cancelled = false
+}
+
+/// The accepted action was answered.
+pub fn Session.end(mut s: Session) { s.pending = false; s.cancelled = false }
+
+pub fn Session.is_pending(s: Session) -> bool { s.pending }
+
+/// Cancels the accepted action, if there is one.
+pub fn Session.cancel(mut s: Session) { s.cancelled = s.pending }
+
+/// Whether the running action may send its next event.
+pub fn Session.may_continue(s: Session) fails { Refusal } {
+    if s.stopped { fail Refusal.new(.SessionStopped, "stopped while the action was running") }
+    if s.cancelled { fail Refusal.new(.Cancelled, "the request was cancelled") }
+}
+
+/// The compositor went away. What the agent saw is gone with it.
+pub fn Session.desktop_lost(mut s: Session) { s.observations.clear() }
+
+/// Whether a capture may be taken now.
+pub fn Session.may_observe(s: Session) fails { Refusal } {
+    if s.stopped { fail Refusal.new(.SessionStopped, "the session was stopped; a person must start a new one") }
+}
+
+/// Records what the agent is about to be shown and returns its id.
+pub fn Session.observed(mut s: Session, output: str, view: View, context: Snapshot, now_ns: u64) -> u64 fails { Refusal } {
+    s.may_observe()?
+    let id = s.next_id
+    s.next_id += 1
+    if s.observations.len() >= MAX_OBSERVATIONS { let _ = try s.observations.remove(0) }
+    s.observations.push(Observation { id, output: output.clone(), view, context: context.clone(), expires_ns: now_ns + OBSERVATION_TTL_NS })
+    id
+}
+
+pub fn Session.receipt(s: Session, request_id: str) -> Option<Receipt> {
+    for r in s.receipts { if r.request.request_id == request_id { return .Some(r.clone()) } }
+    .None
+}
+
+pub enum Admission {
+    /// Run it, using this observation's view.
+    Run { observation: Observation },
+    /// Already handled. Report this; send nothing.
+    Known { receipt: Receipt },
+}
+
+/// Decides one request against the desktop as it is now. On `Run` the request is recorded
+/// before anything is sent, so no failure afterwards can cause it to run again.
+pub fn Session.admit(mut s: Session, req: ActRequest, now_ns: u64, current: Snapshot) -> Admission fails { Refusal } {
+    if s.receipt(req.request_id) is .Some(r) {
+        if r.request.same_work(req) { return .Known { receipt: r } }
+        fail Refusal.new(.IdempotencyConflict, "request_id was already used for a different action")
+    }
+    if s.mode is .Observe { fail Refusal.new(.PermissionDenied, "this session may only observe; input is granted by a person when the server starts") }
+    if s.stopped { fail Refusal.new(.SessionStopped, "the session was stopped; a person must start a new one") }
+    if s.cancelled { fail Refusal.new(.Cancelled, "the request was cancelled before it began") }
+    if s.executing { fail Refusal.new(.Busy, "another action is running") }
+    if s.receipts.len() >= MAX_RECEIPTS { fail Refusal.new(.ResourceLimit, "this session's request history is full; start a new session") }
+    let .Some(o) = find_observation(s, req.observation_id) else { fail Refusal.new(.ObservationUnknown, "no such observation in this session; observe again") }
+    o.still_holds(now_ns, current)?
+    for step in req.steps {
+        for p in step.points() {
+            if o.view.locate(p) is .None { fail Refusal.new(.InvalidArgument, "a point lies outside the ${o.view.image.w}x${o.view.image.h} image") }
+        }
+    }
+    s.receipts.push(Receipt { request: req.clone(), outcome: .Executing, steps_done: 0, refusal: .None })
+    s.executing = true
+    .Run { observation: o }
+}
+
+priv fn find_observation(s: Session, id: u64) -> Option<Observation> {
+    for o in s.observations { if o.id == id { return .Some(o.clone()) } }
+    .None
+}
+
+/// Whether the desktop still is what the agent saw. Also asked between steps.
+pub fn Observation.still_holds(o: Observation, now_ns: u64, current: Snapshot) fails { Refusal } {
+    if now_ns >= o.expires_ns { fail Refusal.new(.ObservationExpired, "the observation is too old; observe again") }
+    if current.output(o.output) is .None { fail Refusal.new(.OutputMissing, "the observed output is gone") }
+    if current.context(o.output) != o.context { fail Refusal.new(.StaleContext, "windows, focus or layout changed since the observation; observe again") }
+}
+
+/// Where to send the pointer to hit image pixel `at`. `None` outside the image.
+pub fn Observation.aim(o: Observation, at: ImagePoint) -> Option<OutputPoint> {
+    let .Some(out) = o.context.output(o.output) else { return .None }
+    let .Some(p) = o.view.locate(at) else { return .None }
+    .Some(out.turn.unturn(p))
+}
+
+/// Closes the running request.
+pub fn Session.finish(mut s: Session, request_id: str, outcome: Outcome, steps_done: u64, refusal: Option<Refusal>) {
+    s.executing = false
+    for i in 0..s.receipts.len() {
+        if s.receipts[i].request.request_id == request_id && s.receipts[i].outcome is .Executing {
+            s.receipts[i].outcome = outcome
+            s.receipts[i].steps_done = steps_done
+            s.receipts[i].refusal = refusal.clone()
+        }
+    }
+}
+
+/// Buttons and keys BloodDive is holding, so it can always let go of exactly those.
+pub struct Held { pub buttons: Vec<u32>, pub keys: Vec<u32>, pub mods: u32 }
+
+pub fn Held.none() -> Held { Held { buttons: [], keys: [], mods: 0 } }
+pub fn Held.is_empty(h: Held) -> bool { h.buttons.len() == 0 && h.keys.len() == 0 && h.mods == 0 }

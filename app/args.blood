@@ -1,0 +1,127 @@
+/// The command line. Help, errors and shell completions all come from these types.
+namespace blooddive_cli
+
+@derive(Copy, cli.Command)
+pub struct JsonFlag {
+    @cli.Command(help: "Print one JSON document on stdout")
+    json: bool = false,
+}
+
+@derive(cli.Command)
+pub struct LookArgs {
+    @cli.Command(help: "Look at this sandbox instead of the desktop you are using")
+    sandbox: Option<str> = .None,
+    @cli.Command(help: "Print one JSON document on stdout")
+    json: bool = false,
+}
+
+@derive(cli.Command)
+pub struct ShotArgs {
+    @cli.Command(positional: true, help: "File to write; .png or .jpg")
+    file: str,
+    @cli.Command(help: "Capture this sandbox instead of the desktop you are using")
+    sandbox: Option<str> = .None,
+    @cli.Command(help: "Output name; the focused output by default")
+    output: Option<str> = .None,
+    @cli.Command(help: "Draw the pointer")
+    cursor: bool = false,
+}
+
+@derive(cli.Command)
+pub struct McpArgs {
+    @cli.Command(help: "Give the agent this sandbox", conflicts: "desktop")
+    sandbox: Option<str> = .None,
+    @cli.Command(help: "Let the agent see the desktop you are using; it can never control it")
+    desktop: bool = false,
+    @cli.Command(help: "Let the agent use the pointer and keyboard; needs --sandbox")
+    allow_input: bool = false,
+}
+
+@derive(cli.Command)
+pub struct NameArg {
+    @cli.Command(help: "Sandbox name", default: "main")
+    name: str,
+}
+
+@derive(cli.Command)
+pub struct StartArgs {
+    @cli.Command(help: "Sandbox name", default: "main")
+    name: str,
+    @cli.Command(help: "Output size in pixels", default: "1280x720")
+    size: str,
+    @cli.Command(help: "Output scale, 0.5 to 4", default: "1")
+    scale: str,
+    @cli.Command(help: "Output rotation: normal, 90, 180 or 270", default: "normal")
+    transform: str,
+    @cli.Command(help: "Number of outputs, 1 to 4", default: "1")
+    outputs: u64,
+    @cli.Command(help: "Show this directory to the sandbox, read-only; repeatable")
+    share: Vec<str> = [],
+    @cli.Command(help: "Show this directory to the sandbox and let it write there; repeatable")
+    share_rw: Vec<str> = [],
+}
+
+@derive(cli.Command)
+pub struct RunArgs {
+    @cli.Command(help: "Sandbox name", default: "main")
+    name: str,
+    @cli.Command(positional: true, help: "Program and its arguments, after --")
+    argv: Vec<str>,
+}
+
+@derive(cli.Command)
+pub enum SandboxCommand {
+    @cli.Command(help: "Start a disposable desktop")
+    Start(StartArgs),
+    @cli.Command(help: "List running sandboxes")
+    Status(JsonFlag),
+    @cli.Command(help: "Start a program in a sandbox")
+    Run(RunArgs),
+    @cli.Command(help: "End a sandbox and everything in it, and delete its files")
+    Stop(NameArg),
+}
+
+@derive(cli.Command)
+pub struct ConnectArgs {
+    @cli.Command(positional: true, help: "opencode, opencode-v2, claude or codex")
+    agent: str,
+    @cli.Command(help: "Sandbox the agent gets", default: "main")
+    sandbox: str,
+    @cli.Command(help: "Let the agent use the pointer and keyboard in that sandbox")
+    allow_input: bool = false,
+}
+
+@derive(cli.Command)
+pub struct BenchArgs {
+    @cli.Command(help: "Sandbox to measure; it should show ordinary content", default: "main")
+    sandbox: str,
+    @cli.Command(short: "n", help: "Samples per measurement, after 5 discarded ones", default: "100")
+    samples: u64,
+}
+
+@derive(cli.Command)
+@cli.Command(name: "blooddive", version: "0.1.0", after_help: "Agents get no access unless you grant it when you start the server.\nTo end every agent session at once: blooddive stop")
+pub enum Command {
+    @cli.Command(help: "Check what this computer supports; captures nothing")
+    Doctor(LookArgs),
+    @cli.Command(help: "Test this build offline, without a desktop")
+    SelfCheck(JsonFlag),
+    @cli.Command(help: "List outputs")
+    Outputs(LookArgs),
+    @cli.Command(help: "List windows by application, without titles")
+    Windows(LookArgs),
+    @cli.Command(help: "Save a picture of one output")
+    Screenshot(ShotArgs),
+    @cli.Command(help: "Manage disposable desktops")
+    Sandbox(SandboxCommand),
+    @cli.Command(help: "Serve an agent over standard input and output")
+    Mcp(McpArgs),
+    @cli.Command(help: "Print the settings that connect an agent; changes no files")
+    Connect(ConnectArgs),
+    @cli.Command(help: "Stop every agent session now")
+    Stop(JsonFlag),
+    @cli.Command(help: "Allow new agent sessions after a stop")
+    Resume(JsonFlag),
+    @cli.Command(help: "Measure capture, encoding and Sway in a sandbox")
+    Bench(BenchArgs),
+}

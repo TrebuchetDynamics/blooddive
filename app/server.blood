@@ -1,0 +1,189 @@
+/// `blooddive mcp`. The person who starts it decides what the agent gets; no tool can add to it.
+namespace blooddive_cli
+
+priv fn serve(a: McpArgs) -> u8 needs { std.sys.Host, std.os.Libc, blooddive_desk.FdSys, std.sys.Threads } fails { blooddive.Refusal } {
+    if a.allow_input && a.sandbox is .None { fail blooddive.Refusal.new(.PermissionDenied, "--allow-input needs --sandbox; BloodDive never controls the desktop you are using") }
+    let root = blooddive_desk.root_dir(true)?
+    let target: Option<blooddive_desk.Target> = if a.sandbox.is_some() || a.desktop { .Some(target_of(a.sandbox)?) } else { .None }
+    let label = match a.sandbox { .Some(n) => "sandbox $n", .None => if a.desktop { "the person's desktop" } else { "none" } }
+    if !a.allow_input { return serve_loop(root, move target, label, false)? }
+    // One controller per sandbox, for as long as this process lives.
+    let dir = blooddive_desk.Sandbox.dir(a.sandbox ?? "")?
+    let got = std.sys.Fs.try_lock_path("$dir/owner.lock") catch { _ => fail internal("cannot lock the sandbox") }
+    let .Some(owner) = move got else { fail blooddive.Refusal.new(.Busy, "another agent already controls this sandbox") }
+    let code = try {
+        // `blooddive stop` ends this process if it stops answering.
+        std.sys.Fs.write_atomic("$dir/owner.pid", std.bytes.of_str("${std.sys.Process.pid()}")) catch { _ => fail internal("cannot record the owner") }
+        serve_loop(root, move target, label, true)?
+    }
+    std.sys.Fs.Lock.release(move owner)
+    code?
+}
+
+priv fn internal(what: str) -> blooddive.Refusal { blooddive.Refusal.new(.ResourceLimit, what) }
+
+/// What the main thread keeps while it serves.
+priv linear struct Server {
+    root: str, since: u64, label: str, control: bool,
+    session: std.sync.Shared<std.sync.Mutex<blooddive.Session>>,
+    jobs: Option<std.sync.Sink<Job>>,
+    acting: Option<mcp.CallId>,
+}
+
+priv fn pump(move sink: std.sync.Sink<mcp.stdio.Input>) needs { std.sys.Stdio } {
+    mcp.stdio.pump_stdin(sink)
+    std.sync.Sink.release(move sink)
+}
+
+priv fn serve_loop(root: str, move target: Option<blooddive_desk.Target>, label: str, control: bool) -> u8
+    needs { std.sys.Host, std.os.Libc, blooddive_desk.FdSys, std.sys.Threads } fails { blooddive.Refusal } {
+    let latch = blooddive_desk.StopState.read(root)
+    let config = mcp.Session.Config.new("blooddive", VERSION.clone())
+    config.instructions = .Some(INSTRUCTIONS)
+    let tools = catalog() catch { mcp.Error { message, .. } => fail internal(message) }
+    let proto = mcp.Session.new(move config, move tools) catch { mcp.Error { message, .. } => fail internal(message) }
+    let inbox = mcp.stdio.Inbox.new() catch { mcp.stdio.Error { message, .. } => fail internal(message) }
+    let session = std.sync.Shared.new_mutex(blooddive.Session.new(if control { .Control } else { .Observe }))
+    if latch.stopped { std.sync.Shared.with_mutex(session, { mut s => s.stop() }) }
+    // Room for every job that can be outstanding, so the worker never waits to report.
+    let done: std.sync.Channel<Done> = std.sync.Channel.new(32)
+    let jobs: std.sync.Channel<Job> = std.sync.Channel.new(8)
+    let feed: Option<std.sync.Sink<Job>> = if target.is_some() { .Some(jobs.sink()) } else { .None }
+    let worker: Option<std.sys.Thread<()>> = match move target {
+        .None => .None,
+        .Some(t) => {
+            let args = WorkerArgs {
+                target: t, control, halt: blooddive_desk.Halt.new(root, latch.count, session),
+                jobs: jobs.with_receiver({ r => r.share() }), done: done.sink(), waker: inbox.waker(),
+            }
+            .Some(match move std.sys.Thread.spawn(move args, std.sys.Thread.Options {}, work) {
+                .Ok(w) => w,
+                .Err(e) => { let std.sys.Thread.SpawnError { arg, .. } = move e; WorkerArgs.release(move arg); no_threads() }
+            })
+        }
+    }
+    let sv = Server { root: root.clone(), since: latch.count, label: label.clone(), control, session: session.share(), jobs: move feed, acting: .None }
+    let reader = match move std.sys.Thread.spawn(inbox.sink(), std.sys.Thread.Options {}, pump) {
+        .Ok(r) => r,
+        .Err(e) => { let std.sys.Thread.SpawnError { arg, .. } = move e; std.sync.Sink.release(move arg); no_threads() }
+    }
+
+    let runner = mcp.stdio.Runner.new()
+    let clean = true
+    loop {
+        let step = runner.next_from(mut proto, inbox) catch { mcp.stdio.Error { message, .. } => {
+            std.sys.Stdio.eprintln("blooddive: $message")
+            clean = false
+            break
+        } }
+        match move step {
+            .Event { event } => on_event(mut sv, mut proto, event),
+            .Woken => (),
+            .Cancelled => break,
+            .Stopped { .. } => break,
+        }
+        while done.try_recv() is .Ok(d) {
+            if sv.acting == .Some(d.call) {
+                sv.acting = .None
+                std.sync.Shared.with_mutex(session, { mut s => s.end() })
+            }
+            let _ = proto.reply_tool(d.call, d.result)
+        }
+    }
+    // The agent is gone. Stop the worker first, so nothing stays pressed.
+    std.sync.Shared.with_mutex(session, { mut s => s.stop() })
+    let Server { jobs: last, session: mine, .. } = move sv
+    match move last { .Some(f) => std.sync.Sink.release(move f), .None => () }
+    jobs.close()
+    match move worker { .Some(w) => std.sys.Thread.join(move w), .None => () }
+    // The reader may still wait for input that will never come, so end the process here.
+    std.sys.Process.exit(if clean { 0 } else { 1 })
+    std.sys.Thread.join(move reader)
+    std.sync.Shared.release_mutex(move mine)
+    std.sync.Shared.release_mutex(move session)
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move done)
+    mcp.stdio.Inbox.release(move inbox)
+    0
+}
+
+priv fn on_event(mut sv: Server, mut proto: mcp.Session, event: mcp.Event) needs { std.sys.Fs } {
+    match event {
+        .CallTool { call } => if on_call(mut sv, call) is .Some(r) { let _ = proto.reply_tool(call.id, r) },
+        .Cancelled { call, .. } => if call.is_some() && call == sv.acting { std.sync.Shared.with_mutex(sv.session, { mut s => s.cancel() }) },
+        _ => (),
+    }
+}
+
+/// Answers at once, or hands the call to the worker and returns `None`.
+priv fn on_call(mut sv: Server, call: mcp.Tool.Call) -> Option<mcp.Tool.Result> needs { std.sys.Fs } {
+    match try answer(mut sv, call) { .Ok(r) => r, .Err(e) => .Some(refused(e)) }
+}
+
+priv fn bad_arguments(e: std.json.Bad) -> blooddive.Refusal { blooddive.Refusal.new(.InvalidArgument, "the arguments do not match the tool's schema: $e") }
+
+priv fn answer(mut sv: Server, call: mcp.Tool.Call) -> Option<mcp.Tool.Result> needs { std.sys.Fs } fails { blooddive.Refusal } {
+    match call.name {
+        "session_status" => {
+            let ask = call.decode<StatusWire>() catch { e => fail bad_arguments(e) }
+            .Some(status(sv, ask.request_id))
+        }
+        "session_stop" => {
+            let _ = call.decode<NoArgs>() catch { e => fail bad_arguments(e) }
+            std.sync.Shared.with_mutex(sv.session, { mut s => s.stop() })
+            .Some(status(sv, .None))
+        }
+        "desktop_observe" => {
+            let ask = call.decode<ObserveWire>() catch { e => fail bad_arguments(e) }
+            hand_over(sv, .Observe { call: call.id, ask })?
+            .None
+        }
+        "desktop_act" => {
+            let wire = call.decode<blooddive.ActWire>() catch { e => fail bad_arguments(e) }
+            let ask = blooddive.ActRequest.from_wire(wire)?
+            if sv.jobs is .None { fail no_desktop() }
+            std.sync.Shared.with_mutex(sv.session, { mut s => s.begin()? })
+            sv.acting = .Some(call.id)
+            if (try hand_over(sv, .Act { call: call.id, ask })) is .Err(e) {
+                sv.acting = .None
+                std.sync.Shared.with_mutex(sv.session, { mut s => s.end() })
+                fail e
+            }
+            .None
+        }
+        _ => fail blooddive.Refusal.new(.InvalidArgument, "there is no such tool"),
+    }
+}
+
+priv fn no_desktop() -> blooddive.Refusal { blooddive.Refusal.new(.PermissionDenied, "this session was given no desktop; a person can start the server with --sandbox NAME or --desktop") }
+
+priv fn hand_over(sv: Server, move job: Job) fails { blooddive.Refusal } {
+    let .Some(jobs) = sv.jobs else { fail no_desktop() }
+    if jobs.try_send(move job) is .Err(_) { fail blooddive.Refusal.new(.Busy, "too many calls are waiting") }
+}
+
+priv fn status(sv: Server, request_id: Option<str>) -> mcp.Tool.Result needs { std.sys.Fs } {
+    let latch = blooddive_desk.StopState.read(sv.root)
+    let ended = latch.stopped || latch.count != sv.since
+    let has = sv.jobs.is_some()
+    let wire = std.sync.Shared.with_mutex(sv.session, { mut s =>
+        if ended { s.stop() }
+        let live = has && !s.is_stopped()
+        let notes: Vec<str> = []
+        if !has { notes.push("No desktop was given to this session.") }
+        if s.is_stopped() { notes.push("The session was stopped. Only a person can start a new one.") }
+        StatusReply {
+            version: VERSION, desktop: sv.label.clone(), mode: if has { s.mode().label().clone() } else { "none" }, stopped: s.is_stopped(), acting: s.is_pending(),
+            can_observe: live, can_act: live && sv.control, notes,
+            receipt: match request_id { .Some(id) => match s.receipt(id) { .Some(r) => .Some(receipt_wire(r)), .None => .None }, .None => .None },
+        }
+    })
+    reply(wire, .None, false)
+}
+
+/// Ends the program: a server without its threads could not be stopped.
+priv fn no_threads() -> std.sys.Thread<()> needs { std.sys.Process, std.sys.Stdio } {
+    std.sys.Stdio.eprintln("blooddive: cannot start a thread")
+    std.sys.Process.exit(1)
+    no_threads()
+}

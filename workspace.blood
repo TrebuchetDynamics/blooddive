@@ -1,0 +1,8 @@
+/// BloodDive: desktop observation and supervised control for AI agents, on Sway.
+///
+/// `core` holds every rule and may touch no host service. `desk` talks to Sway, Wayland and the
+/// sandbox. `app` is the command line and the MCP server. `fixture` is a test-only window.
+Workspace {
+    members: ["core", "desk", "app", "fixture"]
+    toolchain: "0.0.28"
+}

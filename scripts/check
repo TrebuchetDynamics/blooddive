@@ -1,0 +1,12 @@
+#!/bin/sh
+# Everything that must pass before a commit. Desktops it opens are its own, in private sandboxes.
+set -eu
+cd "$(dirname -- "$0")/.."
+mkdir -p build
+scripts/blood check
+scripts/blood lint >build/lint.txt 2>&1 || { cat build/lint.txt; exit 1; }
+scripts/blood test core
+scripts/blood build --release app -o build/blooddive
+scripts/blood build --release fixture -o build/fixture
+build/blooddive self-check
+python3 tests/e2e.py
