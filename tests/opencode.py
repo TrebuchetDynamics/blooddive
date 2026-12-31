@@ -75,6 +75,16 @@ class Model(http.server.BaseHTTPRequestHandler):
         pass
 
 
+def provided(port):
+    """Settings that make this file's server OpenCode's only model."""
+    return {
+        "model": "scripted/scripted", "small_model": "scripted/scripted", "share": "disabled", "autoupdate": False, "enabled_providers": ["scripted"],
+        "provider": {"scripted": {"npm": "@ai-sdk/openai-compatible", "name": "Scripted", "options": {"baseURL": f"http://127.0.0.1:{port}/v1", "apiKey": "none"},
+                     "models": {"scripted": {"name": "Scripted", "tool_call": True, "attachment": True, "limit": {"context": 200000, "output": 4096},
+                                             "modalities": {"input": ["text", "image"], "output": ["text"]}}}}},
+    }
+
+
 def run(program, version, rules):
     """One task in a fresh home and sandbox. Returns the lines to print and whether all is well."""
     old = version.startswith("1.")
@@ -86,12 +96,7 @@ def run(program, version, rules):
     with tempfile.TemporaryDirectory(dir=os.environ["XDG_RUNTIME_DIR"]) as home, Sandbox() as box:
         app = box.fixture()
         config = json.loads(cli("connect", "opencode" if old else "opencode-v2", "--sandbox", box.name, "--allow-input").stdout)
-        config |= {
-            "model": "scripted/scripted", "small_model": "scripted/scripted", "share": "disabled", "autoupdate": False, "enabled_providers": ["scripted"],
-            "provider": {"scripted": {"npm": "@ai-sdk/openai-compatible", "name": "Scripted", "options": {"baseURL": f"http://127.0.0.1:{server.server_port}/v1", "apiKey": "none"},
-                         "models": {"scripted": {"name": "Scripted", "tool_call": True, "attachment": True, "limit": {"context": 200000, "output": 4096},
-                                                 "modalities": {"input": ["text", "image"], "output": ["text"]}}}}},
-        }
+        config |= provided(server.server_port)
         if rules:
             config["permissions"] = RULES
         work = pathlib.Path(home) / "work"

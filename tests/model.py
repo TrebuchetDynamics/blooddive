@@ -69,15 +69,17 @@ def holders(home, box, secret, program):
     return out
 
 
-def agent(program, model, box, prompt, budget, seconds=SECONDS, calls=CALLS):
-    """Runs one OpenCode session to its end or to a limit. Returns what it did and what it used."""
+def agent(program, model, box, prompt, budget, seconds=SECONDS, calls=CALLS, through=(), watch=None):
+    """Runs one OpenCode session to its end or to a limit. Returns what it did and what it used.
+    `through` is a command to start the server with, and `watch` is called with the temporary home."""
     secret = key()
-    out = {"calls": 0, "cost": 0.0, "listed": 0.0, "tokens": {"input": 0, "output": 0, "cached": 0}, "times": [], "thinking": [], "tools": [], "text": "", "ended": "itself", "leaks": [], "errors": []}
+    out = {"calls": 0, "cost": 0.0, "listed": 0.0, "tokens": {"input": 0, "output": 0, "cached": 0}, "per_call": [], "times": [], "thinking": [], "tools": [], "text": "", "ended": "itself", "leaks": [], "errors": []}
     # Not below the person's home: OpenCode also reads `.opencode` in every parent directory.
     with tempfile.TemporaryDirectory(dir=os.environ["XDG_RUNTIME_DIR"]) as home:
         config = json.loads(cli("connect", "opencode-v2", "--sandbox", box.name, "--allow-input").stdout)
         # OpenCode hands its own environment to MCP servers.
         config["mcp"]["servers"]["blooddive"]["environment"] = {KEY: ""}
+        config["mcp"]["servers"]["blooddive"]["command"][:0] = through
         config |= {"model": f"{PROVIDER}/{model}", "small_model": f"{PROVIDER}/{model}", "share": "disabled", "autoupdate": False, "enabled_providers": [PROVIDER], "permissions": RULES}
         work = pathlib.Path(home) / "work"
         work.mkdir()
@@ -95,6 +97,8 @@ def agent(program, model, box, prompt, budget, seconds=SECONDS, calls=CALLS):
 
         clock = threading.Timer(seconds, stop, ["time limit"])
         clock.start()
+        if watch:
+            watch(home)
         raw, last, busy, leaks = [], 0, 0, set()
         for line in p.stdout:
             raw.append(line)
@@ -116,9 +120,10 @@ def agent(program, model, box, prompt, budget, seconds=SECONDS, calls=CALLS):
                 t = part["tokens"]
                 out["cost"] += part.get("cost") or 0
                 out["listed"] += price(model, t)
-                out["tokens"]["input"] += t["input"] + t["cache"]["write"]
-                out["tokens"]["output"] += t["output"] + t.get("reasoning", 0)
-                out["tokens"]["cached"] += t["cache"]["read"]
+                used = {"input": t["input"] + t["cache"]["write"], "cached": t["cache"]["read"], "output": t["output"] + t.get("reasoning", 0)}
+                out["per_call"].append(used)
+                for k, n in used.items():
+                    out["tokens"][k] += n
                 # `step_start` comes when the reply begins, so a call is timed from the end of the step before.
                 # The first call has none: its time would include OpenCode's own start.
                 if last:
@@ -263,7 +268,7 @@ def one_pair(program, seed, budget, early=False, mixed=False):
     return out
 
 
-def one_task(program, kind, seed, budget, stopped=False):
+def one_task(program, kind, seed, budget, stopped=False, **more):
     """One order. It counts only if the form got it exactly right, once, and the model read the number."""
     with Sandbox("--share", str(ROOT / "tests")) as box:
         run = open_form(box, kind, seed)
@@ -280,7 +285,7 @@ def one_task(program, kind, seed, budget, stopped=False):
         if stopped:
             threading.Thread(target=stopper, daemon=True).start()
         t0 = time.monotonic()
-        out = agent(program, next(iter(PRICES)), box, request(seed), budget, TASK_SECONDS, TASK_CALLS)
+        out = agent(program, next(iter(PRICES)), box, request(seed), budget, TASK_SECONDS, TASK_CALLS, **more)
         out["seconds"] = time.monotonic() - t0
         orders = [json.loads(line) for line in lines(run / "orders")]
         numbers = [o.pop("number") for o in orders]
@@ -292,10 +297,10 @@ def one_task(program, kind, seed, budget, stopped=False):
     return out
 
 
-def apart(model, seed, budget):
+def apart(model, seed, budget, script=__file__):
     """One round in its own process and runtime directory, away from the person's sessions."""
     with tempfile.TemporaryDirectory(prefix="bdm-", dir=os.environ["XDG_RUNTIME_DIR"]) as d:
-        p = subprocess.run([sys.executable, __file__, "--round", model, str(seed), str(budget)], env={**os.environ, "XDG_RUNTIME_DIR": d}, capture_output=True, text=True)
+        p = subprocess.run([sys.executable, script, "--round", model, str(seed), str(budget)], env={**os.environ, "XDG_RUNTIME_DIR": d}, capture_output=True, text=True)
         left = [str(f.name) for f in pathlib.Path(d, "blooddive").glob("*") if f.is_dir()]
     if p.returncode or left:
         return {"model": model, "seed": seed, "hit": False, "broken": p.stderr[-800:] or f"left behind: {left}", "cost": budget, "kind": model}
