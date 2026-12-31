@@ -30,7 +30,9 @@ def main(where, kind, seed):
     window = Gtk.Window(title="Order")
     grid = Gtk.Grid(row_spacing=14, column_spacing=14, margin=40)
     window.add(grid)
-    name, quantity = Gtk.Entry(width_chars=30), Gtk.SpinButton.new_with_range(0, 99, 1)
+    name, quantity = Gtk.Entry(width_chars=30), Gtk.Entry()
+    quantity_error = Gtk.Label(xalign=0)
+    grid.attach(quantity_error, 2, 1, 1, 1)
     delivery, wrap = Gtk.ComboBoxText(), Gtk.CheckButton(label="Gift wrap")
     for d in DELIVERY:
         delivery.append_text(d)
@@ -41,7 +43,7 @@ def main(where, kind, seed):
         grid.attach(field, 1, row, 1, 1)
     if kind == "wrong":
         name.set_text("Bernard Quill")
-        quantity.set_value(asked["quantity"] + 7)
+        quantity.set_text(str(asked["quantity"] + 7))
         wrap.set_active(not asked["gift_wrap"])
     lose = [random.Random(seed).choice(["Name", "Quantity"])] if kind == "error" else []
 
@@ -51,14 +53,30 @@ def main(where, kind, seed):
                 f.write(f"{time.time()}\n")
         return False
 
+    def quantity_value():
+        text = quantity.get_text().lstrip("0")
+        if 1 <= len(text) <= 3 and text.isascii() and text.isdecimal():
+            return int(text)
+
+    def quantity_changed(entry):
+        value = quantity_value()
+        if value is not None:
+            quantity_error.set_text("")
+        changed("quantity", value if value is not None else entry.get_text())
+
     def saved(_):
         problem.set_text("")
+        value = quantity_value()
+        if value is None:
+            quantity_error.set_text("Enter a whole number from 1 to 999")
+            quantity.grab_focus()
+            return
         if lose:
             field = lose.pop()
-            name.set_text("") if field == "Name" else quantity.set_value(0)
+            name.set_text("") if field == "Name" else quantity.set_text("0")
             return problem.set_text(f"Not saved: {field} was not received. Enter it again.")
-        got = {"name": name.get_text(), "quantity": quantity.get_value_as_int(), "delivery": delivery.get_active_text(), "gift_wrap": wrap.get_active()}
-        if not got["name"] or not got["quantity"]:
+        got = {"name": name.get_text(), "quantity": value, "delivery": delivery.get_active_text(), "gift_wrap": wrap.get_active()}
+        if not got["name"]:
             return problem.set_text("Not saved: Name and Quantity are needed.")
         ask = Gtk.MessageDialog(transient_for=window, modal=True, message_type=Gtk.MessageType.QUESTION, buttons=Gtk.ButtonsType.NONE, text="Place this order?")
         ask.add_buttons("Go back", Gtk.ResponseType.CANCEL, "Place order", Gtk.ResponseType.OK)
@@ -81,7 +99,7 @@ def main(where, kind, seed):
             f.write(json.dumps({field: value}) + "\n")
 
     name.connect("changed", lambda e: changed("name", e.get_text()))
-    quantity.connect("value-changed", lambda e: changed("quantity", e.get_value_as_int()))
+    quantity.connect("changed", quantity_changed)
     delivery.connect("changed", lambda e: changed("delivery", e.get_active_text()))
     window.connect("event", pressed)
     window.connect("destroy", Gtk.main_quit)

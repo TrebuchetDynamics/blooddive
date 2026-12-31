@@ -58,6 +58,44 @@ def ns(pid):
 
 
 @test
+def form_quantity():
+    """Save returns focus to invalid quantities; correcting one allows exactly one order."""
+    # The minimal Arch test image does not include the model form's GTK bindings.
+    if subprocess.run(["/usr/bin/python3", "-c", "import gi; gi.require_version('Gtk', '3.0')"], capture_output=True).returncode:
+        print("Skipping form_quantity: GTK 3 Python bindings unavailable")
+        return
+
+    def key(keys):
+        return {"action": "key", "keys": keys}
+
+    with Sandbox("--share", str(ROOT / "tests")) as box:
+        run = box.dir / "run"
+        orders = run / "orders"
+        box.run("/usr/bin/python3", str(ROOT / "tests/form.py"), str(run), "empty", "1")
+        with box.client("--allow-input") as c:
+            def act(*steps):
+                got = c.act(c.observe(), *steps)
+                assert not got.bad, got.data
+
+            def message():
+                return c.observe(region={"x": 500, "y": 80, "w": 300, "h": 90}).image
+
+            act({"action": "type", "text": "Ann"}, key("tab"))
+            blank = message()
+            for value in ("abc", "0", "1000"):
+                act(key("ctrl+a"), {"action": "type", "text": value}, click({"x": 200, "y": 237}))
+                assert message() != blank, value
+                assert len(box.windows()) == 1 and not orders.exists(), value
+            act(key("ctrl+a"), {"action": "type", "text": "5"})
+            assert message() == blank
+            act(click({"x": 200, "y": 237}))
+            until(lambda: len(box.windows()) == 2, "order confirmation")
+            act(key("tab"), key("enter"))
+            until(orders.exists, "confirmed order")
+            assert json.loads(orders.read_text())["quantity"] == 5
+
+
+@test
 def pointer_steps():
     """Clicks, double clicks, drags and wheel notches arrive as asked."""
     with Sandbox() as box:
