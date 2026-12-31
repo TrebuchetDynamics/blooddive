@@ -41,10 +41,15 @@ priv fn doctor(a: LookArgs) -> u8 needs { std.sys.Host, std.os.Libc } fails { bl
     }
     let required = checks.len()
     let where_ = match a.sandbox { .Some(n) => "sandbox $n", .None => "this desktop" }
-    match move try { blooddive_desk.Desk.open(target_of(a.sandbox)?)? } {
+    match move try { let t = target_of(a.sandbox)?; (blooddive_desk.Desk.open(t)?, t.facts.label()) } {
         .Err(e) => checks.push(Finding { name: where_, ok: false, detail: e.message.clone() }),
-        .Ok(d) => {
-            checks.push(Finding { name: where_, ok: true, detail: "Sway and Wayland answer" })
+        .Ok(got) => {
+            let (d, wm) = move got
+            let asked = try { let _ = d.snapshot()? }
+            checks.push(match asked {
+                .Ok(_) => Finding { name: where_, ok: true, detail: "$wm and Wayland answer" },
+                .Err(e) => Finding { name: where_, ok: false, detail: e.message.clone() },
+            })
             for want in [
                 ("zwlr_screencopy_manager_v1", "capture"), ("ext_image_copy_capture_manager_v1", "newer capture; not used yet"),
                 ("zwlr_virtual_pointer_manager_v1", "pointer; used only in sandboxes"), ("zwp_virtual_keyboard_manager_v1", "keyboard; used only in sandboxes"),

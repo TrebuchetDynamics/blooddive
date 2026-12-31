@@ -47,14 +47,15 @@ pub fn u32_at(b: [u8], at: u64) -> u32 {
 pub struct Box2 { pub x: i64 = 0, pub y: i64 = 0, pub width: i64 = 0, pub height: i64 = 0 }
 
 /// Whether every number is small enough to calculate with.
-priv fn Box2.is_sane(b: Box2) -> bool {
+pub fn Box2.is_sane(b: Box2) -> bool {
     for n in [b.x, b.y, b.width, b.height] { if n < 0 - MAX_PLACE || n > MAX_PLACE { return false } }
     true
 }
 
-priv fn absurd() -> Refusal { Refusal.new(.DesktopLost, "Sway described an impossible desktop") }
+priv fn absurd() -> Refusal { Refusal.new(.DesktopLost, "the window manager described an impossible desktop") }
 
-/// An enabled output. `raster` is its upright pixel size; `logical` is its place in the layout.
+/// An enabled output. `raster` is its upright pixel size; `logical` is its place in the layout;
+/// `turn` is how the compositor stores a capture of it.
 @derive(Eq, Show)
 pub struct Output {
     pub name: str, pub logical: Box2, pub raster: Raster, pub scale_milli: u32, pub turn: Turn,
@@ -67,8 +68,8 @@ pub struct Window {
     pub focused: bool, pub visible: bool, pub floating: bool, pub fullscreen: bool,
 }
 
-/// The desktop at one moment. Two equal snapshots mean nothing Sway reports has moved.
-/// Sway does not report layer surfaces or menus, so equality is necessary, not sufficient.
+/// The desktop at one moment. Two equal snapshots mean nothing the window manager reports has
+/// moved. It does not report layer surfaces or menus, so equality is necessary, not sufficient.
 @derive(Eq, Show)
 pub struct Snapshot { pub outputs: Vec<Output>, pub windows: Vec<Window> }
 
@@ -159,7 +160,7 @@ pub fn Snapshot.context(s: Snapshot, output: str) -> Snapshot {
     out
 }
 
-/// Where the image shows `w`, from Sway's layout coordinates and the output's scale.
+/// Where the image shows `w`, from its layout coordinates and the output's scale.
 pub fn Output.window_area(o: Output, w: Window, v: View) -> Option<Area> {
     let k = o.scale_milli.to_i64()
     v.project((w.logical.x - o.logical.x) * k / 1000, (w.logical.y - o.logical.y) * k / 1000, w.logical.width * k / 1000, w.logical.height * k / 1000)

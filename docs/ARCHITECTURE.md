@@ -8,8 +8,8 @@ agent ── MCP over stdio ── app ── desk ── Sway in a bwrap sandbo
 
 | Package | Holds | May use |
 | --- | --- | --- |
-| `core` | Coordinates, session rules, request checks, Sway and Wayland message formats | Nothing: the compiler rejects any clock, file or socket |
-| `desk` | Sway IPC client, Wayland client, capture, virtual input, sandbox, emergency stop | Files, sockets, processes, a few libc functions |
+| `core` | Coordinates, session rules, request checks, Sway, Hyprland and Wayland message formats | Nothing: the compiler rejects any clock, file or socket |
+| `desk` | Sway and Hyprland IPC clients, Wayland client, capture, virtual input, sandbox, emergency stop | Files, sockets, processes, a few libc functions |
 | `app` | Command line and MCP server | Everything |
 | `fixture` | The test window | Not shipped |
 
@@ -34,9 +34,17 @@ rereads the file between events, at most a few milliseconds apart. `blooddive st
 then waits for the lock that a server holds while anything may be pressed. If the lock is not free
 within a second it kills that server; Sway then removes its virtual devices.
 
+## Window managers
+
+Pixels come from Wayland; where outputs and windows are does not, so each window manager needs its own
+source. `Facts` in `desk/desk.blood` names it, a parser in `core` turns its replies into a `Snapshot`,
+and nothing above `Desk.snapshot` knows the difference. Hyprland is read-only: sandboxes run Sway.
+
 ## Coordinates
 
 An agent points at pixels of the picture it was given. `View` maps the centre of that pixel to an
 exact fraction of the output, in integers. Two facts about Sway 1.9 were found by test: it names
 rotations clockwise where Wayland counts anticlockwise, and it expects virtual pointer positions in
 the output's unrotated orientation.
+Hyprland 0.57 delivers captures already upright, while 0.55 and 0.56 do not according to their source;
+`core/hyprland.blood` tells them apart by the reply's format.

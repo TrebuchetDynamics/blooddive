@@ -1,21 +1,37 @@
-/// One connected desktop: Sway for facts, Wayland for pixels and input.
+/// One connected desktop: its window manager for facts, Wayland for pixels and input.
 namespace blooddive_desk
+
+/// Which window manager says where outputs and windows are, and the socket it listens on.
+@derive(Eq, Show)
+pub enum Facts { Sway { path: str }, Hyprland { path: str } }
+
+pub fn Facts.label(f: Facts) -> str { match f { .Sway { .. } => "Sway", .Hyprland { .. } => "Hyprland" } }
 
 /// Where a desktop listens. `sandbox` is `None` for the person's own desktop, and then
 /// [[Desk.grant_input]] refuses.
-pub struct Target { pub wayland: str, pub sway: str, pub sandbox: Option<Sandbox> }
+pub struct Target { pub wayland: str, pub facts: Facts, pub sandbox: Option<Sandbox> }
 
 pub const IO_BUDGET_NS: u64 = 2_000_000_000
 
-pub linear struct Desk { priv target: Target, priv sway: Sway, priv wl: Wayland, priv screen: Screen, priv input: Input, priv dir: str }
+pub linear struct Desk { priv target: Target, priv sway: Option<Sway>, priv wl: Wayland, priv screen: Screen, priv input: Input, priv dir: str }
 
 /// The desktop this process was started in.
 pub fn Target.current() -> Target needs { std.sys.Env } fails { blooddive.Refusal } {
     let sway = env("SWAYSOCK")
+    let hypr = env("HYPRLAND_INSTANCE_SIGNATURE")
     let display = env("WAYLAND_DISPLAY")
-    if sway.is_empty() || display.is_empty() { fail blooddive.Refusal.new(.NoDesktop, "this is not a Sway session: SWAYSOCK or WAYLAND_DISPLAY is not set") }
-    let wayland = if display.starts_with("/") { display } else { "${env("XDG_RUNTIME_DIR")}/$display" }
-    Target { wayland, sway, sandbox: .None }
+    let runtime = env("XDG_RUNTIME_DIR")
+    if display.is_empty() { fail blooddive.Refusal.new(.NoDesktop, "this is not a Wayland session: WAYLAND_DISPLAY is not set") }
+    if !sway.is_empty() && !hypr.is_empty() {
+        fail blooddive.Refusal.new(.NoDesktop, "SWAYSOCK and HYPRLAND_INSTANCE_SIGNATURE are both set, so it is unclear which desktop this is; unset the one that is not yours")
+    }
+    if sway.is_empty() && hypr.is_empty() {
+        fail blooddive.Refusal.new(.NoDesktop, "this is neither a Sway nor a Hyprland session: SWAYSOCK and HYPRLAND_INSTANCE_SIGNATURE are not set")
+    }
+    if hypr.contains("/") { fail blooddive.Refusal.new(.NoDesktop, "HYPRLAND_INSTANCE_SIGNATURE is not usable") }
+    let facts: Facts = if hypr.is_empty() { .Sway { path: sway } } else { .Hyprland { path: "$runtime/hypr/$hypr/.socket.sock" } }
+    let wayland = if display.starts_with("/") { display } else { "$runtime/$display" }
+    Target { wayland, facts, sandbox: .None }
 }
 
 /// The socket's process must live in the sandbox the target names. The kernel reports it, so a
@@ -29,13 +45,13 @@ priv fn check_peer(t: Target, peer: std.os.UnixPeer) needs { std.sys.Fs } fails 
 pub fn Desk.open(t: Target) -> Desk
     needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } fails { blooddive.Refusal } {
     let deadline = std.sys.Clock.now() + IO_BUDGET_NS
-    let sway = Sway.connect(t.sway)?
-    let wl = match try Wayland.connect(t.wayland, deadline) { .Ok(w) => w, .Err(e) => { Sway.close(move sway); fail e } }
+    let sway: Option<Sway> = match t.facts { .Sway { path } => .Some(Sway.connect(path)?), .Hyprland { .. } => .None }
+    let wl = match try Wayland.connect(t.wayland, deadline) { .Ok(w) => w, .Err(e) => { close_sway(move sway); fail e } }
     let dir = std.path.parent(t.wayland) catch { _ => "/" }
-    let checked = try { check_peer(t, sway.peer()?)?; check_peer(t, wl.peer()?)?; Screen.open(mut wl, dir, deadline)? }
+    let checked = try { if sway is .Some(s) { check_peer(t, s.peer()?)? }; check_peer(t, wl.peer()?)?; Screen.open(mut wl, dir, deadline)? }
     match move checked {
-        .Ok(screen) => Desk { target: Target { wayland: t.wayland.clone(), sway: t.sway.clone(), sandbox: t.sandbox.clone() }, sway, wl, screen, input: Input.none(), dir },
-        .Err(e) => { Sway.close(move sway); Wayland.close(move wl); fail e }
+        .Ok(screen) => Desk { target: Target { wayland: t.wayland.clone(), facts: t.facts.clone(), sandbox: t.sandbox.clone() }, sway, wl, screen, input: Input.none(), dir },
+        .Err(e) => { close_sway(move sway); Wayland.close(move wl); fail e }
     }
 }
 
@@ -43,13 +59,19 @@ pub fn Desk.close(move d: Desk) needs { std.sys.Fs, std.sys.Net } {
     let Desk { sway, wl, screen, .. } = move d
     Screen.close(move screen)
     Wayland.close(move wl)
-    Sway.close(move sway)
+    close_sway(move sway)
 }
+
+priv fn close_sway(move s: Option<Sway>) needs { std.sys.Net } { match move s { .Some(s) => Sway.close(move s), .None => () } }
 
 pub fn Desk.globals(d: Desk) -> [Global] from { d } { d.wl.globals }
 
-pub fn Desk.snapshot(mut d: Desk) -> blooddive.Snapshot needs { std.os.Libc, std.sys.Clock, std.sys.Net } fails { blooddive.Refusal } {
-    d.sway.snapshot(std.sys.Clock.now() + IO_BUDGET_NS)?
+pub fn Desk.snapshot(mut d: Desk) -> blooddive.Snapshot needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } fails { blooddive.Refusal } {
+    let deadline = std.sys.Clock.now() + IO_BUDGET_NS
+    match d.target.facts {
+        .Hyprland { path } => hypr_snapshot(d.target, path, deadline)?,
+        .Sway { .. } => match d.sway { .Some(s) => s.snapshot(deadline)?, .None => fail lost("Sway is not connected") },
+    }
 }
 
 pub fn Desk.capture(mut d: Desk, output: blooddive.Output, cursor: bool) -> image.Image

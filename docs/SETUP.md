@@ -49,6 +49,15 @@ resized" ([its issue 27109](https://github.com/anomalyco/opencode/issues/27109))
 
 Start the sandbox before the agent. If the sandbox restarts, restart the agent's server too.
 
+## Let an agent see your own desktop
+
+`blooddive mcp --desktop` shows the agent the Sway or Hyprland desktop it is started in. It can look
+and never click or type. Read [what is not protected](SAFETY.md#what-it-does-not-protect) first. Check
+that it works with `blooddive screenshot desk.png`.
+
+If Hyprland's `enforce_permissions` is on, Hyprland asks you on the first picture. Until you answer,
+BloodDive reports that no picture came in time.
+
 ## Stop
 
 ```sh

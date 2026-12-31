@@ -32,15 +32,21 @@ priv fn send_all(fd: std.os.Fd, bytes: std.bytes.Bytes, deadline_ns: u64) needs 
     }
 }
 
-/// Reads whatever is available, up to `max`, waiting until the deadline for the first byte.
-priv fn recv_some(fd: std.os.Fd, mut into: std.bytes.Bytes, max: u64, deadline_ns: u64) needs { std.os.Libc, std.sys.Clock, std.sys.Net } fails { blooddive.Refusal } {
+/// Reads whatever is available, up to `max`, waiting until the deadline for the first byte. False
+/// means the other end has closed.
+priv fn recv_more(fd: std.os.Fd, mut into: std.bytes.Bytes, max: u64, deadline_ns: u64) -> bool needs { std.os.Libc, std.sys.Clock, std.sys.Net } fails { blooddive.Refusal } {
     loop {
         if !ready(fd, std.os.POLLIN, deadline_ns)? { fail blooddive.Refusal.new(.DeadlineExceeded, "the compositor did not answer in time") }
         match try std.sys.Net.recv_upto(fd, mut into, max) {
-            .Ok(n) => { if n == 0 { fail lost("the compositor closed the connection") }; return }
+            .Ok(n) => return n > 0,
             .Err(e) => if !(e.kind is .WouldBlock) { fail lost("reading from the compositor failed") },
         }
     }
+}
+
+/// The same, when the other end has no business closing yet.
+priv fn recv_some(fd: std.os.Fd, mut into: std.bytes.Bytes, max: u64, deadline_ns: u64) needs { std.os.Libc, std.sys.Clock, std.sys.Net } fails { blooddive.Refusal } {
+    if !recv_more(fd, mut into, max, deadline_ns)? { fail lost("the compositor closed the connection") }
 }
 
 /// Connects without waiting. `std.sys.Unix` would do, but only one thread may use that service.

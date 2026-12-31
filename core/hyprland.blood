@@ -1,0 +1,93 @@
+/// Hyprland's two replies BloodDive reads, `j/monitors` and `j/clients`, and the small part it keeps.
+///
+/// Window titles are dropped while parsing, so no later code can leak them.
+namespace blooddive
+
+/// Both replies together stay far below this with several thousand windows.
+pub const HYPR_MAX_REPLY: u64 = 16_777_216
+
+/// Everything BloodDive may ever say to Hyprland. Neither changes anything.
+@derive(Copy, Eq, Show)
+pub enum HyprAsk { Monitors, Clients }
+
+pub fn HyprAsk.text(a: HyprAsk) -> str { match a { .Monitors => "j/monitors", .Clients => "j/clients" } }
+
+/// Named workspaces have no `id`, and two workspaces may share a displayed name.
+@derive(std.Json, Eq)
+priv struct HyprSpace { address: Option<str> = .None, id: Option<i64> = .None, name: str = "" }
+
+priv fn HyprSpace.is_none(s: HyprSpace) -> bool { (s.address.clone() ?? "").is_empty() && s.name.is_empty() }
+
+@derive(std.Json)
+priv struct HyprMonitor {
+    id: i64, name: str, width: i64 = 0, height: i64 = 0, x: i64 = 0, y: i64 = 0, scale: f64 = 0.0, transform: i64 = 0,
+    focused: bool = false, disabled: bool = false, activeWorkspace: HyprSpace = HyprSpace {}, specialWorkspace: HyprSpace = HyprSpace {},
+}
+
+@derive(std.Json)
+priv struct HyprClient {
+    address: str, stableId: Option<str> = .None, mapped: bool = false, hidden: bool = false, visible: bool = true,
+    at: Vec<i64> = [], size: Vec<i64> = [], workspace: HyprSpace = HyprSpace {}, floating: bool = false, pinned: bool = false,
+    monitor: i64 = -1, class: str = "", fullscreen: i64 = 0, focusHistoryID: i64 = -1,
+}
+
+/// The desktop those two replies describe.
+pub fn parse_hyprland(monitors: str, clients: str) -> Snapshot fails { Refusal } {
+    let rows: Vec<HyprMonitor> = std.json.decode<Vec<HyprMonitor>>(monitors) catch { _ => fail Refusal.new(.DesktopLost, "Hyprland's output list did not parse") }
+    let found: Vec<HyprClient> = std.json.decode<Vec<HyprClient>>(clients) catch { _ => fail Refusal.new(.DesktopLost, "Hyprland's window list did not parse") }
+    if rows.len() > MAX_OUTPUTS || found.len() > MAX_WINDOWS { fail absurd() }
+    let outputs: Vec<Output> = []
+    for m in rows {
+        if m.disabled || m.width <= 0 || m.height <= 0 || !(m.scale > 0.0) || m.scale > 100.0 { continue }
+        let .Some(turn) = Turn.from_wayland(m.transform) else { continue }
+        let mode = Raster { w: std.num.min(m.width, 100_000).to_u32(), h: std.num.min(m.height, 100_000).to_u32() }
+        if !mode.is_valid() { continue }
+        let up = turn.upright(mode)
+        let logical = Box2 { x: m.x, y: m.y, width: (up.w.to_f64() / m.scale + 0.5).to_i64(), height: (up.h.to_f64() / m.scale + 0.5).to_i64() }
+        if !logical.is_sane() || m.name.len() > MAX_NAME || m.activeWorkspace.name.len() > MAX_NAME { fail absurd() }
+        outputs.push(Output {
+            name: m.name.clone(), logical, raster: up, scale_milli: (m.scale * 1000.0 + 0.5).to_u32(),
+            // Hyprland 0.57 began to turn captures upright itself. Nothing in the capture says so, and
+            // at 180 degrees the size is the same either way, but the same version gave workspaces an
+            // `address`.
+            turn: if m.activeWorkspace.address is .Some(_) { .Normal } else { turn },
+            workspace: m.activeWorkspace.name.clone(), focused: m.focused,
+        })
+    }
+    let windows: Vec<Window> = []
+    for c in found {
+        if !c.mapped { continue }
+        if c.at.len() != 2 || c.size.len() != 2 { fail absurd() }
+        let logical = Box2 { x: c.at[0], y: c.at[1], width: c.size[0], height: c.size[1] }
+        if !logical.is_sane() || c.class.len() > MAX_NAME || c.workspace.name.len() > MAX_NAME { fail absurd() }
+        let output = ""
+        let (shown, in_use) = (false, false)
+        for m in rows {
+            if m.id != c.monitor { continue }
+            output = m.name.clone()
+            let up = c.workspace == m.activeWorkspace || c.pinned || (c.workspace == m.specialWorkspace && !m.specialWorkspace.is_none())
+            shown = up && c.visible && !c.hidden
+            in_use = m.focused
+        }
+        windows.push(Window {
+            id: hypr_id(c)?, app_id: c.class.clone(), output, workspace: c.workspace.name.clone(), logical,
+            // Hyprland reports who had the keyboard last, which on an empty workspace is a window elsewhere.
+            focused: c.focusHistoryID == 0 && shown && in_use, visible: shown, floating: c.floating, fullscreen: c.fullscreen > 0,
+        })
+    }
+    Snapshot { outputs, windows }
+}
+
+/// `stableId` is never reused, as an address may be when one window closes and another opens.
+priv fn hypr_id(c: HyprClient) -> u64 fails { Refusal } {
+    let text = c.stableId.clone() ?? c.address.clone()
+    let digits = if text.starts_with("0x") { text[2..text.len()].clone() } else { text }
+    if digits.is_empty() || digits.len() > 16 { fail absurd() }
+    let n: u64 = 0
+    for i in 0..digits.len() {
+        let b = digits.byte(i)
+        let d = if b >= '0' && b <= '9' { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else { fail absurd() }
+        n = (n << 4) | d.to_u64()
+    }
+    n
+}

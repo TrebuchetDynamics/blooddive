@@ -1,0 +1,30 @@
+/// The Hyprland IPC client. It can ask the two questions in [[blooddive.HyprAsk]] and nothing else.
+namespace blooddive_desk
+
+/// One question. Hyprland closes the connection after its reply, so each needs a new one, and the
+/// peer is checked every time.
+priv fn hypr_ask(t: Target, path: str, ask: blooddive.HyprAsk, deadline_ns: u64) -> str
+    needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } fails { blooddive.Refusal } {
+    let fd = dial(path, "Hyprland")?
+    let got = try {
+        let peer = std.os.unix_peer(fd) catch { _ => fail lost("cannot identify the compositor") }
+        check_peer(t, peer)?
+        let request = std.bytes.Bytes.new()
+        request.push_str(ask.text())
+        send_all(fd, request, deadline_ns)?
+        let body = std.bytes.Bytes.new()
+        while recv_more(fd, mut body, 65_536, deadline_ns)? {
+            if body.len() > blooddive.HYPR_MAX_REPLY { fail blooddive.Refusal.new(.ResourceLimit, "Hyprland's reply is too large") }
+        }
+        body.to_str() catch { _ => fail lost("Hyprland's reply is not UTF-8") }
+    }
+    std.sys.Net.close_quiet(move fd)
+    got?
+}
+
+priv fn hypr_snapshot(t: Target, path: str, deadline_ns: u64) -> blooddive.Snapshot
+    needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } fails { blooddive.Refusal } {
+    let monitors = hypr_ask(t, path, .Monitors, deadline_ns)?
+    let clients = hypr_ask(t, path, .Clients, deadline_ns)?
+    blooddive.parse_hyprland(monitors, clients)?
+}
