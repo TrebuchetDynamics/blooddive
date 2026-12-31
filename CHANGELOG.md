@@ -11,6 +11,8 @@ Sandboxes start on Arch Linux, which has no `/media`.
 
 `sandbox start --wm hyprland` gives an agent a disposable Hyprland desktop.
 
+A real vision model has used a sandbox: DeepSeek V4.1 Flash 1214 through OpenCode 2, 10 clicks of 10.
+
 `integrations/pi/blooddive.ts` gives each Pi session, and so each Orbi agent, its own desktop.
 
 The README has rules that leave an OpenCode 2 agent the desktop and no shell on your computer.

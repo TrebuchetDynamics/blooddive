@@ -82,7 +82,8 @@ def run(program, version, rules):
     server.step, server.seen, server.faults = next_step, {}, []
     seen = server.seen
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    with tempfile.TemporaryDirectory() as home, Sandbox() as box:
+    # Not below the person's home: OpenCode also reads `.opencode` in every parent directory.
+    with tempfile.TemporaryDirectory(dir=os.environ["XDG_RUNTIME_DIR"]) as home, Sandbox() as box:
         app = box.fixture()
         config = json.loads(cli("connect", "opencode" if old else "opencode-v2", "--sandbox", box.name, "--allow-input").stdout)
         config |= {
