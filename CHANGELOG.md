@@ -10,3 +10,5 @@ Sandboxes start on Arch Linux, which has no `/media`.
 `--desktop`, `screenshot`, `windows`, `outputs` and `doctor` also work on Hyprland.
 
 `sandbox start --wm hyprland` gives an agent a disposable Hyprland desktop.
+
+The README has rules that leave an OpenCode 2 agent the desktop and no shell on your computer.

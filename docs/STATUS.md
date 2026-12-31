@@ -14,8 +14,9 @@ On Ubuntu 24.04.5, kernel 7.0, Sway 1.9 with software rendering, x86_64:
   `tests/hyprland.py`. Pictures equal `grim`'s on every pixel in all four rotations and at scales 1,
   1.25 and 1.5. CI has no graphics card, so it tests with a stand-in for Hyprland and skips this.
 - The same 24 end-to-end tests in Hyprland 0.57.2 sandboxes, in that container, on an AMD card.
-- OpenCode 1.19.6 and 2.7.0 through `tests/opencode.py`: discovery, tool calls, the picture arriving
-  in the model's input, one real click, and the picture after it. The model was a script.
+- OpenCode 2.7.0 on every change, and 1.19.6 by hand, through `tests/opencode.py`: discovery, tool
+  calls, the picture arriving in the model's input, one real click, and the picture after it. With the
+  rules in the README, OpenCode 2 offers the model no other tools. The model was a script.
 - MCP versions 2025-06-18, 2025-11-25 and 2026-07-28.
 
 ## Not tested

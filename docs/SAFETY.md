@@ -27,6 +27,10 @@ Each rule below names the test that checks it, in `tests/e2e.py` unless it says 
 
 ## What it does not protect
 
+- **BloodDive limits only its own tools.** Most agents also have a shell, file editing and web access on
+  your computer, outside the sandbox, and BloodDive cannot see or stop those. OpenCode 2 with `--auto`
+  approves them without asking. [Two rules](../README.md#quick-start) take them away in OpenCode 2; in
+  other agents, use their own permission settings.
 - **Clicks have consequences inside the sandbox.** With `--share-rw`, the agent can change those files.
   BloodDive does not judge what a click means.
 - **A sandboxed program can fill `$XDG_RUNTIME_DIR`**, which is in memory and which your other programs

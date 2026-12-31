@@ -4,6 +4,7 @@
 scripts/bootstrap   # the pinned compiler, into .toolchain/
 scripts/check       # everything that must pass; about ten seconds after the first build
 scripts/check-arch  # the same on Arch Linux, in a podman or docker container; with a graphics card also in Hyprland
+OPENCODE=$(scripts/fetch-opencode) python3 tests/opencode.py  # OpenCode 2 with a scripted model; downloads 130 MB once
 ```
 
 The tests need `sway`, `bubblewrap`, `foot`, `grim` and Python 3.11. Each one starts its own sandbox
