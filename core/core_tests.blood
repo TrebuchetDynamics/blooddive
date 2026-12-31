@@ -150,7 +150,7 @@ test "keysyms cover every plane" {
 }
 
 priv fn click(id: str, x: u32) -> ActWire {
-    ActWire { request_id: id.clone(), observation_id: 1, steps: [StepWire { kind: "click", x: .Some(x), y: .Some(5) }] }
+    ActWire { request_id: id.clone(), observation_id: 1, steps: [StepWire { action: "click", x: .Some(x), y: .Some(5) }] }
 }
 
 priv fn desk_with(focus: u64) -> Snapshot {
@@ -174,15 +174,15 @@ priv fn code_of(r: Result<Admission, Refusal>) -> Option<Code> { match r { .Ok(_
 
 test "requests with unusable steps are refused" {
     for json in [
-        "{\"kind\":\"click\",\"x\":1}", "{\"kind\":\"click\",\"x\":1,\"y\":1,\"text\":\"a\"}", "{\"kind\":\"click\",\"x\":1,\"y\":1,\"count\":4}",
-        "{\"kind\":\"type\",\"text\":\"a\\nb\"}", "{\"kind\":\"type\",\"text\":\"\"}", "{\"kind\":\"wait\",\"ms\":1001}", "{\"kind\":\"scroll\",\"x\":1,\"y\":1}",
-        "{\"kind\":\"exec\",\"text\":\"ls\"}", "{\"kind\":\"drag\",\"x\":1,\"y\":1}",
+        "{\"action\":\"click\",\"x\":1}", "{\"action\":\"click\",\"x\":1,\"y\":1,\"text\":\"a\"}", "{\"action\":\"click\",\"x\":1,\"y\":1,\"count\":4}",
+        "{\"action\":\"type\",\"text\":\"a\\nb\"}", "{\"action\":\"type\",\"text\":\"\"}", "{\"action\":\"wait\",\"ms\":1001}", "{\"action\":\"scroll\",\"x\":1,\"y\":1}",
+        "{\"action\":\"exec\",\"text\":\"ls\"}", "{\"action\":\"drag\",\"x\":1,\"y\":1}",
     ] {
         let step: StepWire = std.json.decode<StepWire>(json)?
         assert (try ActRequest.from_wire(ActWire { request_id: "r", observation_id: 1, steps: [step] })) is .Err(_)
     }
     assert (try ActRequest.from_wire(ActWire { request_id: "r", observation_id: 1, steps: [] })) is .Err(_)
-    assert (try std.json.decode<StepWire>("{\"kind\":\"move\",\"x\":1,\"y\":1,\"force\":true}")) is .Err(_)
+    assert (try std.json.decode<StepWire>("{\"action\":\"move\",\"x\":1,\"y\":1,\"force\":true}")) is .Err(_)
 }
 
 priv fn why(s: StepWire) -> str {
@@ -190,11 +190,11 @@ priv fn why(s: StepWire) -> str {
 }
 
 test "a refused step names the field and says what the step takes" {
-    assert why(StepWire { kind: "key", text: .Some("ctrl+a") }) == "step 'key' does not use 'text'; it takes keys, such as ctrl+s"
-    assert why(StepWire { kind: "drag", x: .Some(1), y: .Some(2) }) == "step 'drag' lacks a field; it takes x, y and to, such as {\"x\":10,\"y\":20}"
-    assert why(StepWire { kind: "click", x: .Some(1) }) == "step 'click' lacks a field; it takes x and y, and may take button and count"
-    assert why(StepWire { kind: "wait", ms: .Some(5), dy: .Some(1) }) == "step 'wait' does not use 'dy'; it takes ms"
-    assert why(StepWire { kind: "scroll", x: .Some(1), y: .Some(2), dx: .Some(1) }) == "accepted"
+    assert why(StepWire { action: "key", text: .Some("ctrl+a") }) == "step 'key' does not use 'text'; it takes keys, such as ctrl+s"
+    assert why(StepWire { action: "drag", x: .Some(1), y: .Some(2) }) == "step 'drag' lacks a field; it takes x, y and to, such as {\"x\":10,\"y\":20}"
+    assert why(StepWire { action: "click", x: .Some(1) }) == "step 'click' lacks a field; it takes x and y, and may take button and count"
+    assert why(StepWire { action: "wait", ms: .Some(5), dy: .Some(1) }) == "step 'wait' does not use 'dy'; it takes ms"
+    assert why(StepWire { action: "scroll", x: .Some(1), y: .Some(2), dx: .Some(1) }) == "accepted"
 }
 
 test "observe mode never admits an action" {

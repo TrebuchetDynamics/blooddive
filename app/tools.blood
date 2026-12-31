@@ -32,8 +32,8 @@ priv const OBSERVE_SCHEMA: str = r#"{"type":"object","additionalProperties":fals
 priv const ACT_SCHEMA: str = r#"{"type":"object","additionalProperties":false,"required":["request_id","observation_id","steps"],"properties":{
 "request_id":{"type":"string","minLength":1,"maxLength":64,"description":"A new id for each new action. Repeating an id returns the first result and does nothing."},
 "observation_id":{"type":"integer","description":"The observation whose picture you used. Coordinates are pixels of that picture."},
-"steps":{"type":"array","minItems":1,"maxItems":12,"items":{"type":"object","additionalProperties":false,"required":["kind"],"properties":{
-"kind":{"type":"string","enum":["move","click","drag","scroll","key","type","wait"],"description":"What the step takes. move: x, y. click: x, y, button, count. drag: x, y, to. scroll: x, y, dx, dy. key: keys. type: text. wait: ms."},
+"steps":{"type":"array","minItems":1,"maxItems":12,"items":{"type":"object","additionalProperties":false,"required":["action"],"properties":{
+"action":{"type":"string","enum":["move","click","drag","scroll","key","type","wait"],"description":"What the step takes. move: x, y. click: x, y, button, count. drag: x, y, to. scroll: x, y, dx, dy. key: keys. type: text. wait: ms."},
 "x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},
 "to":{"type":"object","additionalProperties":false,"required":["x","y"],"properties":{"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0}},"description":"drag: where to let go."},
 "button":{"type":"string","enum":["left","middle","right"]},

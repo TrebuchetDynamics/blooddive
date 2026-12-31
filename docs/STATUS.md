@@ -18,9 +18,9 @@ On Ubuntu 24.04.5, kernel 7.0, Sway 1.9 with software rendering, x86_64:
   calls, the picture arriving in the model's input, one real click, and the picture after it. With the
   rules in the README, OpenCode 2 offers the model no other tools. The model was a script.
 - One real vision model, DeepSeek V4.1 Flash 1214, through OpenCode 2.7.0. It filled in, saved and confirmed an
-  order form and read the order number from the screen in 14 of 15 runs, without help. It clicked a button at a
+  order form and read the order number from the screen in 15 of 15 runs, without help. It clicked a button at a
   random place exactly once in 10 of 10. `blooddive stop` in the middle of a task ended it.
-  [Numbers and the failure](MODELS.md). `tests/model.py` repeats this by hand and costs money.
+  [Numbers, and an earlier failure](MODELS.md). `tests/model.py` repeats this by hand and costs money.
 - Pi 1.10.0 with `integrations/pi/blooddive.ts`, by hand, through `tests/pi.py`: two sessions at once,
   one real click, cancelling, a lost server, `kill -9`, and no `blooddive`. The model was a script. CI
   does not run this, because it has no Pi.

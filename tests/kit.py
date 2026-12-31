@@ -249,4 +249,4 @@ PATCH = (450, 150)              # the middle of its colour patch
 
 
 def click(at=BUTTON, **more):
-    return {"kind": "click", **at, **more}
+    return {"action": "click", **at, **more}

@@ -16,7 +16,7 @@ OURS = ["desktop_act", "desktop_observe", "session_status", "session_stop"]
 PI = os.environ.get("PI") or shutil.which("pi")
 # The real `node`, not a version manager's wrapper, which may set itself up again in each empty home.
 NODE = shutil.which("node") and subprocess.run(["node", "-p", "process.execPath"], capture_output=True, text=True).stdout.strip()
-DRAG = {"kind": "drag", "x": 600, "y": 400, "to": {"x": 700, "y": 300}}
+DRAG = {"action": "drag", "x": 600, "y": 400, "to": {"x": 700, "y": 300}}
 
 
 class Session:
@@ -223,7 +223,7 @@ def server_dies():
         assert not s.servers(), "a new server was started"
         return "desktop_observe", {}
 
-    with Session([start_app, look, act({"kind": "wait", "ms": 1000}, {"kind": "wait", "ms": 1000}, click()), observe_again]) as s:
+    with Session([start_app, look, act({"action": "wait", "ms": 1000}, {"action": "wait", "ms": 1000}, click()), observe_again]) as s:
         until(lambda: len(s.results) == 2, "the action", 30)
         time.sleep(0.4)
         for pid in s.servers():

@@ -37,7 +37,8 @@ pub struct PointWire { pub x: u32, pub y: u32 }
 @derive(std.Json, Show)
 @std.Json(deny_unknown_fields)
 pub struct StepWire {
-    pub kind: str,
+    /// It sorts before every other field, for model backends that force that order.
+    pub action: str,
     pub x: Option<u32> = .None, pub y: Option<u32> = .None, pub to: Option<PointWire> = .None,
     pub button: Option<str> = .None, pub count: Option<u32> = .None,
     pub dx: Option<i64> = .None, pub dy: Option<i64> = .None,
@@ -68,11 +69,11 @@ priv fn only(s: StepWire, used: [str]) fails { Refusal } {
     for g in given {
         let known = false
         for u in used { if u == g.0 { known = true } }
-        if g.1 && !known { fail bad("step '${s.kind}' does not use '${g.0}'; it takes ${takes(s.kind)}") }
+        if g.1 && !known { fail bad("step '${s.action}' does not use '${g.0}'; it takes ${takes(s.action)}") }
     }
 }
 
-priv fn lacks(s: StepWire) -> Refusal { bad("step '${s.kind}' lacks a field; it takes ${takes(s.kind)}") }
+priv fn lacks(s: StepWire) -> Refusal { bad("step '${s.action}' lacks a field; it takes ${takes(s.action)}") }
 
 priv fn point_of(s: StepWire) -> ImagePoint fails { Refusal } {
     let .Some(x) = s.x else { fail lacks(s) }
@@ -81,7 +82,7 @@ priv fn point_of(s: StepWire) -> ImagePoint fails { Refusal } {
 }
 
 priv fn step_of(s: StepWire) -> Step fails { Refusal } {
-    match s.kind {
+    match s.action {
         "move" => { only(s, ["x", "y"])?; .Move { at: point_of(s)? } }
         "click" => {
             only(s, ["x", "y", "button", "count"])?
@@ -123,7 +124,7 @@ priv fn step_of(s: StepWire) -> Step fails { Refusal } {
             if ms == 0 || ms > MAX_WAIT_MS { fail bad("ms must be 1 to $MAX_WAIT_MS") }
             .Wait { ms }
         }
-        _ => fail bad("unknown step kind; use move, click, drag, scroll, key, type or wait"),
+        _ => fail bad("unknown action; use move, click, drag, scroll, key, type or wait"),
     }
 }
 

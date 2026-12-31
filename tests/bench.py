@@ -31,7 +31,7 @@ for size in ("1280x720", "1920x1080", "3840x2160"):
         with box.client("--allow-input") as c:
             row = {"size": size, "samples": SAMPLES, "observe": timed(c.observe), "observe_jpeg": timed(lambda: c.observe(format="jpeg")), "status": timed(lambda: c.call("session_status"))}
             row["picture_bytes"] = len(c.observe().image)
-            move = {"kind": "move", "x": 5, "y": 5}
+            move = {"action": "move", "x": 5, "y": 5}
             row["move"] = timed(lambda s=c.observe(): c.act(s, move, return_observation=False))
         env = {**ENV, "XDG_RUNTIME_DIR": str(box.dir / "run"), "WAYLAND_DISPLAY": "wayland-1"}
         row["grim"] = timed(lambda: subprocess.run(["grim", "-"], env=env, stdout=subprocess.DEVNULL, check=True), 20)
