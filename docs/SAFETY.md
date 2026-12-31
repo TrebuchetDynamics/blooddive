@@ -2,7 +2,7 @@
 
 Each rule below names the test that checks it, in `tests/e2e.py` unless it says otherwise.
 `scripts/check-arch` runs them in Hyprland sandboxes too when it has a graphics card. `scripts/check` runs those
-about walls, sockets and hostile programs in i3 sandboxes as well.
+about walls, sockets, hostile programs, stopping and letting go in i3 sandboxes as well.
 
 | Rule | Test |
 | --- | --- |
@@ -14,9 +14,12 @@ about walls, sockets and hostile programs in i3 sandboxes as well.
 | One request id runs at most once | `first_demo`; `core/order_tests.blood` tries every order of 6 events |
 | `session_stop`, a cancel and `blooddive stop` end a running action within half a second and nothing stays pressed | `cancel_and_stop_mid_action`, `emergency_stop` |
 | `blooddive stop` works when the server is frozen, by ending it | `emergency_stop` |
-| Losing the agent or the server leaves nothing pressed | `lost_agent_and_lost_server`, `stuck_key` |
+| Losing the agent leaves nothing pressed. Losing the server does not either; in an i3 sandbox, from the next `blooddive stop` or session with input on | `lost_agent_and_lost_server`, `stuck_key` |
+| `blooddive stop` says so, and exits with 1, when an i3 sandbox does not confirm that everything is up | `stop_with_a_frozen_x_server` |
+| Under i3, a key pressed after a click cannot go to a window the agent did not expect because i3 was slow | `i3_keeps_up` |
+| Under i3, text is refused while a program holds or locked a modifier or switched the layout | `types_in_i3` |
 | A Sway sandbox sees no graphics card; a Hyprland one sees one render device and no `card*` | `sandbox_walls` |
-| An i3 sandbox takes no input, and ends when i3 or its X server does | `looks_at_i3` |
+| An i3 sandbox ends when i3 or its X server does | `looks_at_i3` |
 | A frozen or dead compositor gives a refusal within a deadline | `compositor_hangs`, `compositor_dies` |
 | A sandboxed program that poses as the compositor gets a refusal within a deadline, and bounded memory | `hostile_compositor` |
 | A program that poses as Hyprland gets the same | `hostile_hyprland` |
@@ -57,14 +60,18 @@ about walls, sockets and hostile programs in i3 sandboxes as well.
   slow your desktop down or make the card reset. Use `--wm sway`, the default, for programs you do not
   trust.
 - **In an i3 sandbox, programs can watch and disturb each other.** Every X11 program can read the whole screen and
-  the keyboard. That stays inside the sandbox.
+  the keyboard, press keys, and change what a key means at the moment BloodDive types. That stays inside the
+  sandbox.
+- **In an i3 sandbox, a key or button can stay pressed after a crash.** X11 keeps it down when the server that
+  pressed it is killed, until the next `blooddive stop` or the next session with input. Ending the sandbox also
+  ends it. X11 does not report buttons above 5, which sideways scrolling uses; BloodDive releases them unseen.
 - **`/mnt`, `/media` or `/root` created while a sandbox runs is not hidden from it.** Only those that
   existed when it started are. Arch has no `/media`; restart the sandbox if you make one.
 - **Text on the screen can try to instruct the agent.** The server tells the agent to treat it as
   content. That is advice to a model, not a barrier.
 - **A window can change between the check and the click.** The desktop is checked just before every
   step, but the gap is not zero.
-- **`dispatched` means Sway took the input.** Whether the application did what was wanted is for the
+- **`dispatched` means the window manager's side took the input.** Whether the application did what was wanted is for the
   next picture to show.
 
 ## Your data

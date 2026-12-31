@@ -50,14 +50,24 @@ pub fn Halt.release(move h: Halt) {
 pub enum StopResult {
     /// No action was running, or the running one let go of its keys and buttons.
     Released,
-    /// The server did not answer, so it was ended. The compositor then removed its devices.
+    /// The server did not answer, so it was ended. Wayland compositors then remove its devices; on X11 see [[let_go_in]].
     Ended,
 }
 
+pub struct Stopped {
+    pub servers: Vec<(str, StopResult)>,
+    /// Sandboxes whose X server did not confirm that every key and button is up.
+    pub unconfirmed: Vec<str>,
+}
+
+/// How long one sandbox's X server gets, so that a hostile one cannot hold up a stop.
+priv const LET_GO_NS: u64 = 500_000_000
+
 /// Stops every BloodDive session of this user, then waits until no action is running.
-/// A server that does not let go within `patience_ms` is killed.
-pub fn stop_all(root: str, patience_ms: u64) -> Vec<(str, StopResult)>
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { blooddive.Refusal } {
+/// A server that does not let go within `patience_ms` is killed. Then every i3 sandbox lets go of what
+/// is still pressed there, even if its server died long ago.
+pub fn stop_all(root: str, patience_ms: u64) -> Stopped
+    needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process } fails { blooddive.Refusal } {
     let now = StopState.read(root)
     StopState { count: if now.count == std.u64.MAX { 1 } else { now.count + 1 }, stopped: true }.write(root)?
     let out: Vec<(str, StopResult)> = []
@@ -73,8 +83,27 @@ pub fn stop_all(root: str, patience_ms: u64) -> Vec<(str, StopResult)>
         let _: Option<()> = try { std.sys.Process.kill(std.num.parse_u64(std.sys.Fs.read_text("$dir/owner.pid")?.trim())?, 9)? }
         if wait_unlocked("$dir/acting.lock", 2_000) { out.push((r.name.clone(), .Ended)) } else { stuck.push(" ${r.name}") }
     }
+    let unconfirmed: Vec<str> = []
+    for r in rows {
+        if (try check_name(r.name)) is .Ok(_) && !let_go_in("$root/${r.name}") { unconfirmed.push(r.name.clone()) }
+    }
     if !stuck.is_empty() { fail blooddive.Refusal.new(.DeadlineExceeded, "these sandboxes' servers would not end:$stuck") }
-    out
+    Stopped { servers: out, unconfirmed }
+}
+
+/// Lets go of everything pressed in an i3 sandbox. True when its X server confirmed it, or there is none.
+priv fn let_go_in(dir: str) -> bool needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } {
+    if !(std.sys.Fs.exists("$dir/run/$X11_DIR") catch { _ => false }) { return true }
+    let known: Option<Sandbox> = try { std.json.decode<Sandbox>(std.sys.Fs.read_text("$dir/state.json")?)? }
+    // Without its record nobody can tell whose socket that is.
+    let .Some(s) = known else { return false }
+    if !s.is_alive() { return true }
+    if !(s.wm is .I3) { return true }
+    let deadline = std.sys.Clock.now() + LET_GO_NS
+    let x = match move try X11.open(target_in(s, dir), deadline) { .Ok(x) => x, .Err(_) => return !s.is_alive() }
+    let done = try x.let_go(deadline)
+    X11.close(move x)
+    done is .Ok(_) || !s.is_alive()
 }
 
 /// Lets new sessions start. Sessions that were stopped stay stopped.

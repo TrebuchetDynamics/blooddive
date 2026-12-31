@@ -65,13 +65,15 @@ priv fn run(cmd: Command) -> u8 needs { std.sys.Host, std.os.Libc, blooddive_des
             let ms = (std.sys.Clock.now() - t0).to_f64() / 1_000_000.0
             if a.json {
                 let ended: Vec<str> = []
-                for d in done { if d.1 is .Ended { ended.push(d.0.clone()) } }
-                say(std.json.encode(StopWire { stopped: true, milliseconds: ms, ended_by_force: ended }))?
+                for d in done.servers { if d.1 is .Ended { ended.push(d.0.clone()) } }
+                say(std.json.encode(StopWire { stopped: true, milliseconds: ms, ended_by_force: ended, release_not_confirmed: done.unconfirmed.clone() }))?
             } else {
                 say("stopped every agent session; no action is running")?
-                for d in done { if d.1 is .Ended { say("  the server for sandbox ${d.0} did not answer and was ended")? } }
+                for d in done.servers { if d.1 is .Ended { say("  the server for sandbox ${d.0} did not answer and was ended")? } }
+                for n in done.unconfirmed { say("  in sandbox $n something may still be pressed: its X server did not confirm the release. To end it: blooddive sandbox stop --name $n")? }
                 say("to allow new sessions: blooddive resume")?
             }
+            if done.unconfirmed.len() > 0 { return 1 }
         }
         .Resume(_) => { blooddive_desk.resume(blooddive_desk.root_dir(true)?)?; say("new agent sessions are allowed; stopped ones stay stopped")? }
         .Bench(a) => bench(a)?,
@@ -80,7 +82,7 @@ priv fn run(cmd: Command) -> u8 needs { std.sys.Host, std.os.Libc, blooddive_des
 }
 
 @derive(std.Json)
-pub struct StopWire { pub stopped: bool, pub milliseconds: f64, pub ended_by_force: Vec<str> }
+pub struct StopWire { pub stopped: bool, pub milliseconds: f64, pub ended_by_force: Vec<str>, pub release_not_confirmed: Vec<str> }
 
 /// The desktop a command names: a sandbox, or the one it runs in.
 priv fn target_of(sandbox: Option<str>) -> blooddive_desk.Target needs { std.sys.Env, std.sys.Fs } fails { blooddive.Refusal } {

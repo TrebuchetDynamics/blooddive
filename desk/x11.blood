@@ -1,7 +1,16 @@
-/// A small X11 client that can only take pictures.
+/// A small X11 client: pictures, and keys and buttons through the XTEST extension.
+///
+/// The X server keeps keys and buttons pressed when the program that pressed them is gone. So whoever connects
+/// next to give input, and `blooddive stop`, let go of everything first: see [[X11.let_go]].
 namespace blooddive_desk
 
-pub linear struct X11 { priv fd: std.os.Fd, priv screen: blooddive.X11Screen }
+pub linear struct X11 {
+    priv fd: std.os.Fd, priv screen: blooddive.X11Screen,
+    /// Requests not sent yet, and how many were made so far. The server numbers them the same way.
+    priv tx: std.bytes.Bytes, priv seq: u64,
+    /// X-Resource's request number, once asked for.
+    priv xres: Option<u32>, priv hands: X11Hands,
+}
 
 /// Connects, and says nothing before the kernel has told who is listening.
 pub fn X11.open(t: Target, deadline_ns: u64) -> X11
@@ -16,7 +25,7 @@ pub fn X11.open(t: Target, deadline_ns: u64) -> X11
         blooddive.x11_screen(rest.view_of())?
     }
     match greeted {
-        .Ok(screen) => X11 { fd, screen },
+        .Ok(screen) => X11 { fd, screen, tx: std.bytes.Bytes.new(), seq: 0, xres: .None, hands: X11Hands.none() },
         .Err(e) => { std.sys.Net.close_quiet(move fd); fail e }
     }
 }
@@ -26,24 +35,70 @@ pub fn X11.close(move x: X11) needs { std.sys.Net } {
     std.sys.Net.close_quiet(move fd)
 }
 
-/// One picture of `output`. The X server finishes it before it draws anything else.
-pub fn X11.capture(x: X11, output: blooddive.Output, deadline_ns: u64) -> image.Image
+/// Queues one request.
+priv fn X11.put(mut x: X11, request: std.bytes.Bytes) { x.tx.push_bytes(request.view_of()); x.seq += 1 }
+
+priv fn X11.flush(mut x: X11, deadline_ns: u64) needs { std.os.Libc, std.sys.Clock, std.sys.Net } fails { blooddive.Refusal } {
+    if x.tx.len() == 0 { return }
+    send_all(x.fd, x.tx, deadline_ns)?
+    x.tx = std.bytes.Bytes.new()
+}
+
+/// Sends a request and waits for its reply of at most `most` bytes after the first 32. The server answers in
+/// order, so everything sent before has been carried out by then. `None` means it refused this request; that
+/// it refused an earlier one, which nobody waited for, fails.
+priv fn X11.ask(mut x: X11, request: std.bytes.Bytes, most: u64, deadline_ns: u64) -> Option<(std.bytes.Bytes, std.bytes.Bytes)>
     needs { std.os.Libc, std.sys.Clock, std.sys.Net } fails { blooddive.Refusal } {
-    send_all(x.fd, blooddive.x11_get_image(x.screen, output.logical)?, deadline_ns)?
-    let r = output.raster
+    x.put(request)
+    x.flush(deadline_ns)?
+    let mine = (x.seq & 0xffff).to_u16()
     loop {
         let head = recv_exactly(x.fd, blooddive.X11_REPLY, deadline_ns)?
-        match blooddive.x11_message(head.view_of(), x.screen, r.w.to_u64() * r.h.to_u64())? {
+        match blooddive.x11_message(head.view_of())? {
             .Event => (),
-            // The part asked for no longer lies on the screen. The connection is still in step.
-            .Error { .. } => fail blooddive.Refusal.new(.StaleContext, "the screen changed size during capture"),
-            .Image { bytes } => {
-                let frame = recv_exactly(x.fd, bytes, deadline_ns)?
-                let layout = blooddive.FrameLayout { size: r, stride: r.w * 4, order: .Bgrx, y_invert: false }
-                return image.Image { w: r.w, h: r.h, pixels: blooddive.upright_rgba(frame.view_of(), layout, .Normal)? }
+            .Error { seq, .. } => {
+                if seq == mine { return .None }
+                fail blooddive.Refusal.new(.DispatchFailed, "the X server refused some input")
+            }
+            .Reply { seq, bytes } => {
+                if seq != mine || bytes > most { fail lost("the X server sent a reply that was not asked for") }
+                return .Some((head, recv_exactly(x.fd, bytes, deadline_ns)?))
             }
         }
     }
+}
+
+/// The same for a request that is always answered.
+priv fn X11.must(mut x: X11, request: std.bytes.Bytes, most: u64, deadline_ns: u64) -> (std.bytes.Bytes, std.bytes.Bytes)
+    needs { std.os.Libc, std.sys.Clock, std.sys.Net } fails { blooddive.Refusal } {
+    match x.ask(request, most, deadline_ns)? { .Some(r) => r, .None => fail lost("the X server refused a plain question") }
+}
+
+priv fn X11.extension(mut x: X11, name: str, deadline_ns: u64) -> u32 needs { std.os.Libc, std.sys.Clock, std.sys.Net } fails { blooddive.Refusal } {
+    let (head, _) = x.must(blooddive.x11_about(98, name), 0, deadline_ns)?
+    match blooddive.x11_extension(head.view_of()) { .Some(n) => n, .None => fail blooddive.Refusal.new(.UnsupportedCapability, "this X server lacks the extension $name") }
+}
+
+/// Makes the windows' ids tell apart two programs that got the same id one after the other.
+pub fn X11.name_windows(mut x: X11, mut s: blooddive.Snapshot, deadline_ns: u64) needs { std.os.Libc, std.sys.Clock, std.sys.Net } fails { blooddive.Refusal } {
+    if s.windows.len() == 0 { return }
+    let xres = match x.xres { .Some(n) => n, .None => { let n = x.extension("X-Resource", deadline_ns)?; x.xres = .Some(n); n } }
+    let ids: Vec<u64> = []
+    for w in s.windows { ids.push(w.id) }
+    if x.ask(blooddive.x11_ask_pids(xres, ids), ids.len() * 16, deadline_ns)? is .Some(r) { blooddive.x11_name_windows(mut s, r.1.view_of(), x.screen.id_mask) }
+}
+
+/// One picture of `output`. The X server finishes it before it draws anything else.
+pub fn X11.capture(mut x: X11, output: blooddive.Output, deadline_ns: u64) -> image.Image
+    needs { std.os.Libc, std.sys.Clock, std.sys.Net } fails { blooddive.Refusal } {
+    let r = output.raster
+    let bytes = r.w.to_u64() * r.h.to_u64() * 4
+    let got = x.ask(blooddive.x11_get_image(x.screen, output.logical)?, bytes, deadline_ns)?
+    // The part asked for no longer lies on the screen. The connection is still in step.
+    let .Some(p) = got else { fail blooddive.Refusal.new(.StaleContext, "the screen changed size during capture") }
+    if !blooddive.x11_is_picture(p.0.view_of(), x.screen) || p.1.len() != bytes { fail lost("the X server sent a picture that was not asked for") }
+    let layout = blooddive.FrameLayout { size: r, stride: r.w * 4, order: .Bgrx, y_invert: false }
+    image.Image { w: r.w, h: r.h, pixels: blooddive.upright_rgba(p.1.view_of(), layout, .Normal)? }
 }
 
 priv fn recv_exactly(fd: std.os.Fd, n: u64, deadline_ns: u64) -> std.bytes.Bytes
@@ -51,4 +106,189 @@ priv fn recv_exactly(fd: std.os.Fd, n: u64, deadline_ns: u64) -> std.bytes.Bytes
     let out = std.bytes.Bytes.with_capacity(n)
     while out.len() < n { recv_some(fd, mut out, n - out.len(), deadline_ns)? }
     out
+}
+
+/// What it takes to press things. `xtest` is 0 until [[X11.grant]].
+priv struct X11Hands {
+    xtest: u32, sync: u32, nonce: u32, next: u64,
+    keys: Vec<u32>, buttons: Vec<u32>,
+}
+
+priv fn X11Hands.none() -> X11Hands { X11Hands { xtest: 0, sync: 0, nonce: 0, next: 0, keys: [], buttons: [] } }
+
+/// Gets ready to give input, and lets go of what a server that died may have left pressed.
+pub fn X11.grant(mut x: X11, deadline_ns: u64) needs { std.os.Libc, std.sys.Clock, std.sys.Net } fails { blooddive.Refusal } {
+    if x.hands.sync != 0 { return }
+    x.let_go(deadline_ns)?
+    let (atom, _) = x.must(blooddive.x11_about(16, "I3_SYNC"), 0, deadline_ns)?
+    // i3 answers to a window. This one is never shown.
+    x.put(blooddive.x11_request(1, 0, [x.screen.ids, x.screen.root, 0, 1 | (1 << 16), 2 << 16, 0, 0]))
+    x.hands.sync = blooddive.x11_word(atom.view_of(), 8)?
+    x.settle(deadline_ns)?
+}
+
+/// Lets go of every key and button, whoever pressed it, and fails unless the X server then says they are up.
+/// It cannot tell about buttons above 5, but is told to let go of them too.
+pub fn X11.let_go(mut x: X11, deadline_ns: u64) needs { std.os.Libc, std.sys.Clock, std.sys.Net } fails { blooddive.Refusal } {
+    if x.hands.xtest == 0 { x.hands.xtest = x.extension("XTEST", deadline_ns)? }
+    loop {
+        for k in x.keys_down(deadline_ns)? { x.key(k, false) }
+        for n in 1..=9u32 { x.button(n, false) }
+        if x.keys_down(deadline_ns)?.len() == 0 && x.mask(deadline_ns)? & blooddive.X11_BUTTONS == 0 { return }
+        if std.sys.Clock.now() >= deadline_ns { fail blooddive.Refusal.new(.DeadlineExceeded, "the X server still says that a key or button is pressed") }
+        std.time.sleep(std.time.millis(10))
+    }
+}
+
+priv fn X11.keys_down(mut x: X11, deadline_ns: u64) -> Vec<u32> needs { std.os.Libc, std.sys.Clock, std.sys.Net } fails { blooddive.Refusal } {
+    let (head, body) = x.must(blooddive.x11_request(44, 0, []), 8, deadline_ns)?
+    blooddive.x11_down(head.view_of(), body.view_of())?
+}
+
+priv fn X11.mask(mut x: X11, deadline_ns: u64) -> u32 needs { std.os.Libc, std.sys.Clock, std.sys.Net } fails { blooddive.Refusal } {
+    let (head, _) = x.must(blooddive.x11_request(38, 0, [x.screen.root]), 0, deadline_ns)?
+    blooddive.x11_mask(head.view_of())?
+}
+
+priv fn X11.fake(mut x: X11, f: blooddive.X11Fake) { x.put(blooddive.x11_fake(x.hands.xtest, x.screen.root, f)) }
+
+priv fn X11.key(mut x: X11, code: u32, down: bool) {
+    x.fake(.Key { code, down })
+    if down { x.hands.keys.push(code) } else { x.hands.keys.retain { k => k != code } }
+}
+
+priv fn X11.button(mut x: X11, n: u32, down: bool) {
+    x.fake(.Button { n, down })
+    if down { x.hands.buttons.push(n) } else { x.hands.buttons.retain { b => b != n } }
+}
+
+/// Lets go of what this connection holds.
+priv fn X11.release(mut x: X11) {
+    for b in x.hands.buttons.clone() { x.button(b, false) }
+    for k in x.hands.keys.clone() { x.key(k, false) }
+}
+
+/// Waits until i3 has handled everything sent so far. A click moves the focus only then, and the next key
+/// would otherwise go to the window that had it before.
+priv fn X11.settle(mut x: X11, deadline_ns: u64) needs { std.os.Libc, std.sys.Clock, std.sys.Net } fails { blooddive.Refusal } {
+    // The reply shows that the X server took every request before it.
+    let _ = x.must(blooddive.x11_request(43, 0, []), 0, deadline_ns)?
+    x.hands.nonce += 1
+    x.put(blooddive.x11_ask_i3(x.screen.root, x.hands.sync, x.screen.ids, x.hands.nonce))
+    x.flush(deadline_ns)?
+    loop {
+        let head = recv_exactly(x.fd, blooddive.X11_REPLY, deadline_ns)?
+        match blooddive.x11_message(head.view_of())? {
+            .Event => if blooddive.x11_i3_answered(head.view_of(), x.hands.sync, x.screen.ids, x.hands.nonce) { return },
+            _ => fail blooddive.Refusal.new(.DispatchFailed, "the X server refused to reach i3"),
+        }
+    }
+}
+
+/// Sends one step. Whatever happens, nothing stays pressed when this returns without an error of the link.
+pub fn X11.perform(mut x: X11, step: blooddive.Step, o: blooddive.Observation, halt: Halt)
+    needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } fails { blooddive.Refusal } {
+    let done = try x.send_step(step, o, halt)
+    x.release()
+    // An unconfirmed release matters more than why the step ended.
+    x.settle(std.sys.Clock.now() + IO_BUDGET_NS)?
+    done?
+}
+
+priv fn X11.point(mut x: X11, o: blooddive.Observation, at: blooddive.ImagePoint) fails { blooddive.Refusal } {
+    let .Some(p) = o.aim(at) else { fail outside() }
+    let (px, py) = p.pixel(o.view.source)
+    x.fake(.Move { x: px, y: py })
+}
+
+/// The keyboard as it is now. Refuses while a modifier is on that BloodDive did not press.
+priv fn X11.keyboard(mut x: X11, deadline_ns: u64) -> blooddive.X11Keys needs { std.os.Libc, std.sys.Clock, std.sys.Net } fails { blooddive.Refusal } {
+    if x.mask(deadline_ns)? & blooddive.X11_MODIFIERS != 0 {
+        fail blooddive.Refusal.new(.UnsupportedCapability, "a program in the sandbox holds or locked a modifier such as Caps Lock, so other characters would be typed")
+    }
+    let count = x.screen.last_key - x.screen.first_key + 1
+    let (head, body) = x.must(blooddive.x11_request(101, 0, [x.screen.first_key | (count << 8)]), 1 << 18, deadline_ns)?
+    let (_, mods) = x.must(blooddive.x11_request(119, 0, []), 2_048, deadline_ns)?
+    blooddive.x11_keys(x.screen, head.view_of(), body.view_of(), mods.view_of())?
+}
+
+/// Finds the keys for `syms`, and gives spare keys the characters the keyboard lacks.
+priv fn X11.prepare(mut x: X11, k: blooddive.X11Keys, syms: [u32], halt: Halt) -> blooddive.X11Typing
+    needs { std.sys.Clock, std.sys.Fs } fails { blooddive.Refusal } {
+    let next = x.hands.next
+    let t = k.typing(syms, mut next)?
+    x.hands.next = next
+    // Time for a slow program to look up what these keys typed before.
+    if t.reuses { pause(200, halt)? }
+    for c in t.changes { x.put(blooddive.x11_set_key(c.0, c.1)) }
+    t
+}
+
+priv fn X11.send_step(mut x: X11, step: blooddive.Step, o: blooddive.Observation, halt: Halt)
+    needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net } fails { blooddive.Refusal } {
+    let deadline = std.sys.Clock.now() + IO_BUDGET_NS
+    halt.check()?
+    if x.hands.sync == 0 { fail blooddive.Refusal.new(.PermissionDenied, "input was not granted") }
+    match step {
+        .Move { at } => x.point(o, at)?,
+        .Click { at, button, count } => {
+            let n: u32 = match button { .Left => 1, .Middle => 2, .Right => 3 }
+            x.point(o, at)?
+            for i in 0..count {
+                if i > 0 { x.flush(deadline)?; pause(40, halt)? }
+                x.button(n, true)
+                x.flush(deadline)?
+                pause(12, halt)?
+                x.button(n, false)
+            }
+        }
+        .Drag { from, to } => {
+            x.point(o, from)?
+            x.button(1, true)
+            // Toolkits start a drag only after seeing motion, so travel in steps.
+            for k in 1..=10u32 {
+                x.point(o, blooddive.ImagePoint { x: between(from.x, to.x, k), y: between(from.y, to.y, k) })?
+                x.flush(deadline)?
+                pause(12, halt)?
+            }
+            x.button(1, false)
+        }
+        .Scroll { at, dx, dy } => {
+            x.point(o, at)?
+            // On X11 a notch is a click of button 4 to 7: up, down, left, right.
+            for way in [(dy, 4u32), (dx, 6u32)] {
+                let (amount, first) = way
+                let n = if amount < 0 { first } else { first + 1 }
+                for _ in 0..(if amount < 0 { 0 - amount } else { amount }) { x.button(n, true); x.button(n, false); x.flush(deadline)?; pause(8, halt)? }
+            }
+        }
+        .Key { chord } => {
+            let k = x.keyboard(deadline)?
+            let t = x.prepare(k, [blooddive.x11_keysym(chord.keysym)], halt)?
+            let (code, shifted) = t.strokes[0]
+            for m in [blooddive.MOD_SHIFT, blooddive.MOD_CTRL, blooddive.MOD_ALT, blooddive.MOD_LOGO] {
+                if chord.mods & m != 0 || (m == blooddive.MOD_SHIFT && shifted) { x.key(k.modifier(m)?, true) }
+            }
+            x.key(code, true)
+            x.flush(deadline)?
+            pause(12, halt)?
+            x.key(code, false)
+        }
+        .Type { text } => {
+            let syms: Vec<u32> = []
+            for c in text.chars() { let u: u32 = c; syms.push(blooddive.x11_keysym(blooddive.keysym_of(u))) }
+            let k = x.keyboard(deadline)?
+            let t = x.prepare(k, syms, halt)?
+            let shift = k.modifier(blooddive.MOD_SHIFT)?
+            for s in t.strokes {
+                if s.1 { x.key(shift, true) }
+                x.key(s.0, true)
+                x.key(s.0, false)
+                if s.1 { x.key(shift, false) }
+                x.flush(deadline)?
+                pause(2, halt)?
+            }
+        }
+        .Wait { ms } => pause(ms, halt)?,
+    }
 }

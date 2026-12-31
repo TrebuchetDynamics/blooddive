@@ -372,7 +372,7 @@ test "i3 says neither focus of outputs nor visibility of windows, so both are wo
     assert plain.outputs.len() == 1 && plain.outputs[0].name == "screen" && plain.outputs[0].focused && plain.outputs[0].workspace == "1"
     assert plain.outputs[0].raster == Raster { w: 1280, h: 720 } && plain.outputs[0].scale_milli == 1000
     // The scratchpad's window 66 is on no output.
-    assert plain.windows.len() == 3 && shown_ids(plain) == [11, 31]
+    assert plain.windows.len() == 3 && shown_ids(plain) == [1011, 1031]
     assert plain.windows[0].focused && plain.windows[0].app_id == "App" && !plain.windows[0].floating && plain.windows[1].floating
     assert !plain.windows[0].fullscreen && plain.windows[2].workspace == "2"
 }
@@ -381,14 +381,14 @@ test "i3 windows behind a tab or a fullscreen window are not visible" {
     let two = "${i3_window(11, "")},${i3_window(12, "")}"
     for layout in ["tabbed", "stacked"] {
         // A floating window used last does not hide the tab in front.
-        assert shown_ids(parse_i3(I3_OUTPUTS, i3_tree(layout, "99,12,11", two, "", ""))?) == [12]
+        assert shown_ids(parse_i3(I3_OUTPUTS, i3_tree(layout, "99,12,11", two, "", ""))?) == [1012]
     }
-    assert shown_ids(parse_i3(I3_OUTPUTS, i3_tree("splith", "12,11", two, "", ""))?) == [11, 12]
+    assert shown_ids(parse_i3(I3_OUTPUTS, i3_tree("splith", "12,11", two, "", ""))?) == [1011, 1012]
     let covered = "${i3_window(11, "")},{\"id\":13,\"type\":\"con\",\"nodes\":[${i3_window(12, ",\"fullscreen_mode\":1")}]}"
     let s = parse_i3(I3_OUTPUTS, i3_tree("splith", "11", covered, "", ""))?
-    assert shown_ids(s) == [12] && s.windows[1].fullscreen
+    assert shown_ids(s) == [1012] && s.windows[1].fullscreen
     let group = "${i3_window(11, "")},{\"id\":13,\"type\":\"con\",\"fullscreen_mode\":1,\"nodes\":[${i3_window(12, "")}]}"
-    assert shown_ids(parse_i3(I3_OUTPUTS, i3_tree("splith", "11", group, "", ""))?) == [12]
+    assert shown_ids(parse_i3(I3_OUTPUTS, i3_tree("splith", "11", group, "", ""))?) == [1012]
 }
 
 test "absurd i3 replies are refused" {
@@ -403,10 +403,10 @@ test "absurd i3 replies are refused" {
 /// A greeting from an X server with one screen, without its first eight bytes.
 priv fn x11_greeting(depth: u32, bits: u32, red: u32) -> std.bytes.Bytes {
     let b = std.bytes.Bytes.new()
-    for n in [0u32, 0, 0, 0] { b.push_u32_le(n) }
+    for n in [0u32, 0x40_0000, 0x1f_ffff, 0] { b.push_u32_le(n) }
     // Vendor length, longest request, one screen, one format, little-endian images.
     b.push_u16_le(3); b.push_u16_le(65_535)
-    b.push_u32_le(1 | (1 << 8)); b.push_u32_le(0); b.push_u32_le(0)
+    b.push_u32_le(1 | (1 << 8)); b.push_u32_le((8 << 16) | (255 << 24)); b.push_u32_le(0)
     b.push_str("abc_")
     b.push_u32_le(depth | (bits << 8) | (32 << 16)); b.push_u32_le(0)
     b.push_u32_le(0x111)
@@ -421,7 +421,7 @@ priv fn x11_greeting(depth: u32, bits: u32, red: u32) -> std.bytes.Bytes {
 test "an X server's greeting is read, and any cut or odd one is refused" {
     let good = x11_greeting(24, 32, 0xff0000)
     let s = x11_screen(good.view_of())?
-    assert s == X11Screen { root: 0x111, visual: 0x21 }
+    assert s == X11Screen { root: 0x111, visual: 0x21, ids: 0x40_0000, id_mask: 0x1f_ffff, first_key: 8, last_key: 255 }
     for n in 0..good.len() { assert (try x11_screen(good.view_of()[0..n])) is .Err(_) }
     for bad in [x11_greeting(16, 32, 0xff0000), x11_greeting(24, 24, 0xff0000), x11_greeting(24, 32, 0xff)] {
         assert (try x11_screen(bad.view_of())) is .Err(Refusal { code: .UnsupportedCapability, .. })
@@ -432,22 +432,78 @@ test "an X server's greeting is read, and any cut or odd one is refused" {
 }
 
 test "an X picture must be the one asked for" {
-    let s = X11Screen { root: 1, visual: 0x21 }
+    let s = X11Screen { root: 1, visual: 0x21, ids: 0, id_mask: 0, first_key: 8, last_key: 15 }
     let ask = x11_get_image(s, Box2 { x: 1, y: 2, width: 3, height: 4 })?
     assert ask.len() == 20 && ask.view_of()[8] == 1 && ask.view_of()[14] == 4
     for area in [Box2 { x: -1, y: 0, width: 1, height: 1 }, Box2 { x: 0, y: 0, width: 0, height: 1 }, Box2 { x: 32_000, y: 0, width: 800, height: 1 }] {
         assert (try x11_get_image(s, area)) is .Err(_)
     }
     let head: Vec<u8> = Vec.filled(32, 0)
-    head[0] = 1; head[1] = 24; head[4] = 12; head[8] = 0x21
-    assert x11_message(head, s, 12)? == .Image { bytes: 48 }
-    for at in [1u64, 4, 7, 8] {
+    head[0] = 1; head[1] = 24; head[2] = 7; head[4] = 12; head[8] = 0x21
+    assert x11_message(head)? == .Reply { seq: 7, bytes: 48 } && x11_is_picture(head, s)
+    for at in [1u64, 8] {
         let odd: Vec<u8> = head.clone()
         odd[at] = 99
-        assert (try x11_message(odd, s, 12)) is .Err(Refusal { code: .DesktopLost, .. })
+        assert !x11_is_picture(odd, s)
     }
     head[0] = 0; head[1] = 8
-    assert x11_message(head, s, 12)? == .Error { code: 8 }
+    assert x11_message(head)? == .Error { code: 8, seq: 7 }
     head[0] = 34
-    assert x11_message(head, s, 12)? == .Event
+    assert x11_message(head)? == .Event
+    head[0] = 35
+    assert (try x11_message(head)) is .Err(Refusal { code: .DesktopLost, .. })
+}
+
+/// Keys 8 to 15: Shift, a/A, 1/!, Return, two empty ones, one nobody names, and Control.
+priv fn x11_small_keyboard() -> X11Keys fails { Refusal } {
+    let s = X11Screen { root: 1, visual: 0x21, ids: 0, id_mask: 0, first_key: 8, last_key: 15 }
+    let body = std.bytes.Bytes.new()
+    for n in [0xffe1u32, 0, 0x61, 0x41, 0x31, 0x21, 0xff0d, 0, 0, 0, 0, 0, 0x1008_ff11, 0, 0xffe3, 0] { body.push_u32_le(n) }
+    let head: Vec<u8> = Vec.filled(32, 0)
+    head[0] = 1; head[1] = 2
+    assert (try x11_keys(s, head, body.view_of()[0..60], [])) is .Err(_)
+    x11_keys(s, head, body.view_of(), [8, 0, 15, 0])?
+}
+
+test "X11 text uses the keys there are, and spare ones for the rest" {
+    let k = x11_small_keyboard()?
+    let next: u64 = 0
+    let plain = k.typing([0x61, 0x41, 0x21, 0xff0d], mut next)?
+    assert plain == X11Typing { changes: [], strokes: [(9, false), (9, true), (10, true), (11, false)], reuses: false }
+    // A character typed twice needs one key, and keys an agent can name are never taken.
+    let odd = k.typing([0xfc, 0x61, 0xfc, 0x0101_f642], mut next)?
+    assert odd == X11Typing { changes: [(12, 0xfc), (13, 0x0101_f642)], strokes: [(12, false), (9, false), (12, false), (13, false)], reuses: false }
+    // The walk goes on where it stopped.
+    assert k.typing([0xe9], mut next)?.changes == [(14, 0xe9)]
+    assert (try k.typing([0xe9, 0xea, 0xeb, 0xec], mut next)) is .Err(Refusal { code: .UnsupportedCapability, .. })
+    assert k.modifier(MOD_SHIFT)? == 8 && k.modifier(MOD_CTRL)? == 15
+    assert (try k.modifier(MOD_ALT)) is .Err(Refusal { code: .UnsupportedCapability, .. })
+}
+
+test "every key an agent can name has its X11 number" {
+    for sym in Keymap.usual().syms { assert x11_usual(x11_keysym(sym)) }
+    assert x11_keysym("Return") == 0xff0d && x11_keysym("F12") == 0xffc9
+    assert x11_keysym(keysym_of(0x41)) == 0x41 && x11_keysym(keysym_of(0xfc)) == 0xfc && x11_keysym(keysym_of(0x20ac)) == 0x0100_20ac && x11_keysym(keysym_of(0x1f642)) == 0x0101_f642
+}
+
+test "X11 says which keys are down, and whose a window is" {
+    let head: Vec<u8> = Vec.filled(32, 0)
+    head[8 + 4] = 0x40
+    assert x11_down(head, [0, 0, 0, 0, 0, 0, 0, 0x80])? == [38, 255]
+    assert (try x11_down(head, [])) is .Err(_)
+    let s = parse_i3(I3_OUTPUTS, i3_tree("splith", "11", i3_window(11, ""), "", ""))?
+    let body = std.bytes.Bytes.new()
+    for n in [0u32, 2, 4, 77] { body.push_u32_le(n) }
+    x11_name_windows(mut s, body.view_of(), 0x1f_ffff)
+    assert s.windows[0].id == 1011 | (77 << 32)
+    x11_name_windows(mut s, [1, 2, 3], 0x1f_ffff)
+}
+
+test "X11 input requests have the size the protocol says" {
+    let f = x11_fake(132, 0x111, .Button { n: 3, down: true })
+    assert f.len() == 36 && f.view_of()[0] == 132 && f.view_of()[1] == 2 && f.view_of()[2] == 9 && f.view_of()[4] == 4 && f.view_of()[5] == 3
+    let m = x11_fake(132, 0x111, .Move { x: 0x102, y: 3 })
+    assert m.view_of()[4] == 6 && m.view_of()[24] == 2 && m.view_of()[25] == 1 && m.view_of()[26] == 3
+    let q = x11_about(98, "XTEST")
+    assert q.len() == 16 && q.view_of()[4] == 5 && q.view_of()[8] == 0x58 && q.view_of()[12] == 0x54
 }

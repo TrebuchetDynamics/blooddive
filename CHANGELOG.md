@@ -11,7 +11,7 @@ Sandboxes start on Arch Linux, which has no `/media`.
 
 `sandbox start --wm hyprland` gives an agent a disposable Hyprland desktop.
 
-`sandbox start --wm i3` runs i3 on its own X server. An agent can look at it; input comes later.
+`sandbox start --wm i3` runs i3 on its own X server. An agent can look, click and type there.
 
 A real vision model has finished a task in a sandbox: DeepSeek V4.1 Flash 1214 through OpenCode 2 placed an
 order in a form in 15 of 15 runs. Two of them at once, each on its own desktop, finished 10 of 10.
