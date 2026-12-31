@@ -20,6 +20,7 @@ Each rule below names the test that checks it, in `tests/e2e.py` unless it says 
 | A program that poses as Hyprland gets the same | `hostile_hyprland` |
 | BloodDive sends your own Hyprland two questions, about outputs and windows, and never a command | `looks_at_hyprland` |
 | While Hyprland asks you to allow a capture, there is a refusal and no picture | `tests/hyprland.py` |
+| Two agents working at once, each in its own sandbox, get only their own pictures, clicks, text, files, sockets and processes; ending one leaves the other at work | `two_desktops`; `two_desktops_can_fail` shows that a mix-up would be noticed |
 | A sandbox reaches no network and none of your abstract sockets | `no_host_network` |
 | Ending a sandbox removes its files, follows no links and cannot be blocked | `sandbox_walls`, `stubborn_files` |
 | Discovery touches no desktop | `protocol` |

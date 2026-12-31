@@ -545,6 +545,139 @@ def hostile_hyprland():
                 assert c.close(5) == 0
 
 
+class Desk:
+    """One of two desktops in `two_desktops`: a window that logs clicks beside a terminal that keeps
+    every line it reads. Key codes would prove nothing, because each session numbers its own."""
+
+    def __init__(self, box, name, marker):
+        self.box, self.name, self.sent, self.spans = box, name, [], []
+        self.app = box.fixture(marker)
+        self.lines = box.dir / "run/lines"
+        box.run("foot", "sh", "-c", f'while read -r line; do printf "%s\\n" "$line" >> {self.lines}; done')
+        time.sleep(0.3)
+        self.at = {w["app_id"]: w["logical"] for w in box.windows()}
+
+    def play(self, client, rounds, other, together=None):
+        """Looks, clicks and types. Returns the pictures that were not this desktop's."""
+        window, terminal, wrong = self.at["blooddive-fixture"], self.at["foot"], []
+
+        def look(got):
+            assert not got.bad, got.data
+            pic = got.picture()
+            colours = {pic.at(x, y) for x in range(0, pic.w, 5) for y in range(0, pic.h, 5)}
+            if self.app.marker not in colours or other in colours:
+                wrong.append(got.data)
+            got.data = got.data.get("observation", got.data)
+            return got
+
+        for n in range(rounds):
+            if together:
+                together.wait(20)
+            t0 = time.monotonic()
+            # A quarter of the size, to keep this reader of pictures fast. Pixel p is point 4p + 2.
+            seen = look(client.observe(max_width=320, max_height=180))
+            x, y = window["x"] // 4 + random.randint(2, 20), window["y"] // 4 + random.randint(2, window["height"] // 4 - 4)  # Left of the button.
+            text = f"{self.name}-{n}-{random.getrandbits(32):08x}"
+            self.sent.append(((4 * x + 2 - window["x"], 4 * y + 2 - window["y"]), text))
+            seen = look(client.act(seen, click({"x": x, "y": y})))
+            seen = look(client.act(seen, click({"x": (terminal["x"] + terminal["width"] // 2) // 4, "y": (terminal["y"] + terminal["height"] // 2) // 4})))
+            look(client.act(seen, {"kind": "type", "text": text}, {"kind": "key", "keys": "enter"}))
+            self.spans.append((t0, time.monotonic()))
+        return wrong
+
+    def got(self):
+        """Every press and every line that arrived here, whoever sent it."""
+        clicks = [(e["x"], e["y"]) for e in self.app.events("button") if e["down"]]
+        return clicks, self.lines.read_text().split() if self.lines.exists() else []
+
+    def as_sent(self):
+        return [at for at, _ in self.sent], [text for _, text in self.sent]
+
+
+# Runs in one sandbox and tries to reach the other. What it should look for comes in a file, because
+# it also searches the command lines of every process it can see, its own among them.
+REACH = """
+import json, os, pathlib, socket
+run = pathlib.Path(os.environ["XDG_RUNTIME_DIR"])
+own, text, pids, theirs = json.loads((run / "ask").read_text())
+mine = [pathlib.Path.home() / "two-desktops", pathlib.Path("/tmp/two-desktops")]
+def opens(path):
+    s = socket.socket(socket.AF_UNIX)
+    try:
+        s.connect(path)
+        return True
+    except OSError:
+        return False
+def signals(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+before = [p.read_text() for p in mine if p.exists()]
+for p in mine: p.write_text(text)
+seen = [pathlib.Path("/proc", p, "cmdline").read_bytes().decode() for p in os.listdir("/proc") if p.isdigit()]
+out = dict(own=opens(own), before=before, files=[p.read_text() for p in mine], sockets=[p for p in theirs if opens(p) or os.path.exists(p)],
+           signalled=[p for p in pids if signals(p)], seen=" ".join(seen))
+(run / "reach.part").write_text(json.dumps(out)); (run / "reach.part").rename(run / "reach")
+"""
+
+
+@test
+def two_desktops():
+    """Two agents at work at once see and reach only their own desktop."""
+    rounds = 20
+    with Sandbox() as one, Sandbox() as two:
+        a, b = Desk(one, "A", "c02060"), Desk(two, "B", "20a040")
+        with one.client("--allow-input") as ca, two.client("--allow-input") as cb:
+            together = threading.Barrier(2)
+            with concurrent.futures.ThreadPoolExecutor(2) as pool:
+                jobs = [pool.submit(a.play, ca, rounds, b.app.marker, together), pool.submit(b.play, cb, rounds, a.app.marker, together)]
+                assert [j.result() for j in jobs] == [[], []], "a picture showed the wrong desktop"
+            assert all(x[0] < y[1] and y[0] < x[1] for x, y in zip(a.spans, b.spans)), "the two did not act at the same time"
+            for d in (a, b):
+                until(lambda: d.got() == d.as_sent(), f"{d.name}'s own clicks and lines, and no others: {d.got()} {d.as_sent()}")
+
+            # The same number names a picture in each session. A number only A has is nothing to B.
+            sa, sb = ca.observe(), cb.observe()
+            assert sa.data["observation_id"] == sb.data["observation_id"]
+            for _ in range(3):
+                sa = ca.observe()
+            quiet = b.got()
+            assert cb.act(sa, click()).data["code"] == "observation_unknown"
+            time.sleep(0.2)
+            assert b.got() == quiet and a.got() == a.as_sent()
+
+            # Programs. Both write the same two paths, so a shared one would show.
+            for me, it in ((a, b), (b, a)):
+                theirs = [str(it.box.socket), str(it.box.dir / "run/wayland-1")]
+                (me.box.dir / "run/ask").write_text(json.dumps([str(me.box.dir / "run/wayland-1"), me.name, it.box.processes(), theirs]))
+                cli("sandbox", "run", "--name", me.box.name, "--", "/usr/bin/python3", "-c", REACH)
+                until((me.box.dir / "run/reach").exists, "the probe")
+                r = json.loads((me.box.dir / "run/reach").read_text())
+                assert r["own"] and r["files"] == [me.name] * 2 and me.box.name in r["seen"], r  # The probe can find what is there.
+                assert r["before"] == [] and r["sockets"] == [] and r["signalled"] == [] and it.box.name not in r["seen"], r
+
+            # Ending A leaves B at work.
+            assert ca.call("session_stop").data["stopped"]
+            ca.close()
+            cli("sandbox", "stop", "--name", one.name)
+            assert b.play(cb, 2, a.app.marker) == []
+            until(lambda: b.got() == b.as_sent(), "B's work after A ended")
+
+
+@test
+def two_desktops_can_fail():
+    """The comparisons in `two_desktops` notice when an agent has the wrong desktop."""
+    with Sandbox() as one, Sandbox() as two:
+        a, b = Desk(one, "A", "c02060"), Desk(two, "B", "20a040")
+        with one.client("--allow-input") as wrong:
+            assert len(b.play(wrong, 2, a.app.marker)) == 2 * 4  # Every picture of both rounds.
+        time.sleep(0.3)
+        clicks, lines = b.as_sent()
+        assert b.got() == ([], []) and a.got() == (clicks, lines), (a.got(), b.got())
+
+
 @test
 def swapped_socket():
     """A sandbox that points its sockets at another desktop reaches neither it nor its programs."""
